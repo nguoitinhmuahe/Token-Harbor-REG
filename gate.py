@@ -458,6 +458,8 @@ SOFT_TEXT = ("\u23f3 Gateway dang qua tai (tam het key kha dung). "
 
 SOFT_BLOCK = ("\u26d4 Upstream chan noi dung cua turn nay (content safety). "
               "Thu lai voi noi dung khac giup minh.")
+SOFT_CONTEXT = ("\u26a0 Context qua lon (vuot gioi han free 4 MB). "
+                "Hay dung /compact hoac mo session moi roi gui lai.")
 
 
 def _soft_openai(model: str, stream: bool, text: str = "") -> bytes:
@@ -2183,6 +2185,9 @@ class Gate(BaseHTTPRequestHandler):
             return
         with _lock:
             _stats["other"] += 1
+        if len(body or b"") > 3900000:
+            self._soft(is_anth, model, want_stream, "context too large", SOFT_CONTEXT)
+            return
         if self._direct_fallback(method, path, body, rid, label, jb, is_anth):
             return
         LOG.warn("req#%d %s pool het %d luot thu -> 200 rong (nuot loi)",
