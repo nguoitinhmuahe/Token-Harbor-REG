@@ -1835,7 +1835,8 @@ class Gate(BaseHTTPRequestHandler):
                     if not _v6:
                         _TLS.conn = conn
                     return ("http", _kid, _key, r.status,
-                            dict(r.getheaders()), _p)
+                            dict(r.getheaders()), _p,
+                            getattr(_TLS, "v6_src", ""))
                 except Exception as e:
                     _last = e
                     try:
@@ -1980,7 +1981,8 @@ class Gate(BaseHTTPRequestHandler):
                         return
 
                     if res[0] == "http":
-                        _, kid, key, code, hdrs, payload = res
+                        _, kid, key, code, hdrs, payload = res[:6]
+                        _res_src = res[6] if len(res) > 6 else ""
                         if code == 429:
                             wait = retry_after(hdrs or {}, payload or b"")
                             _b429 = (payload or b"")[:300].decode("utf-8", "replace").lower()
@@ -1992,7 +1994,7 @@ class Gate(BaseHTTPRequestHandler):
                                 _stats["pool_429"] = _stats.get("pool_429", 0) + 1
                             if _ip429:
                                 _cool = max(15.0, min(float(wait or 0) + 2.0, 180.0))
-                                _src = getattr(_TLS, "v6_src", "") if _net == "v6" else ""
+                                _src = _res_src if _net == "v6" else ""
                                 if _src:
                                     _V6_COOL[_src] = max(_V6_COOL.get(_src, 0.0),
                                                          time.monotonic() + _cool)
