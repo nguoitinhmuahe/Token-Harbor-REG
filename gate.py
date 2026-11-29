@@ -1924,6 +1924,8 @@ class Gate(BaseHTTPRequestHandler):
         _net_cool = net_cool_left(_net)
         hedge = int(os.environ.get("GATE_HEDGE") or 3)
         hedge_max = int(os.environ.get("GATE_HEDGE_MAX") or 3)
+        if _net != "v6" and pool_proxy():
+            hedge = hedge_max = 1
         _HEDGE_NOW = hedge
         long_hedge = hedge
         local_hedge = hedge
