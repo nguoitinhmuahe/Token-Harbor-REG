@@ -1,14 +1,11 @@
 
 from __future__ import annotations
 
-import hashlib
-import io
 import json
 import os
 import re
-import shutil
-import sqlite3
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -16,7 +13,6 @@ import time
 import traceback
 import urllib.error
 import urllib.request
-import zipfile
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -25,6 +21,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import usage_watch as uw
+import reglog
+
+WDOG = reglog.get("watchdog")
 
 try:
     PORT = int(os.environ.get("WEBUI_PORT") or 8787)
@@ -36,112 +35,13 @@ STOP_FILE = os.path.join(HERE, ".reg_stop")
 INDEX = os.path.join(HERE, "webui.html")
 LOG_DIR = os.path.join(HERE, "logs")
 
-def _read_text(path: str) -> str:
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            return f.read().strip()
-    except Exception:
-        return ""
-
-
-_NINE_TOK: dict = {"v": None}
-
-
-def nine_cli_token() -> str:
-    if _NINE_TOK["v"] is not None:
-        return _NINE_TOK["v"]
-    home = os.environ.get("ROUTER_HOME") or (
-        r"%APPDATA%\9router" if os.name == "nt" else "~/.config/9router")
-    home = os.path.expandvars(os.path.expanduser(home))
-    mid = _read_text(os.path.join(home, "machine-id"))
-    if not mid and os.name == "nt":
-        try:
-            import winreg
-            k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
-                               r"SOFTWARE\Microsoft\Cryptography", 0,
-                               winreg.KEY_READ | winreg.KEY_WOW64_64KEY)
-            mid = str(winreg.QueryValueEx(k, "MachineGuid")[0]).strip()
-        except Exception:
-            mid = ""
-    sec = _read_text(os.path.join(home, "auth", "cli-secret"))
-    tok = ""
-    if mid:
-        tok = hashlib.sha256(
-            (mid + "9r-cli-auth" + sec).encode("utf-8")).hexdigest()[:16]
-    _NINE_TOK["v"] = tok
-    return tok
-
-
-ROUTER_CFG_FILE = os.path.join(HERE, "router.json")
-
-
-def _load_router_cfg() -> dict:
-    cfg = {"url": (os.environ.get("ROUTER_URL")
-                   or "http://127.0.0.1:20128").rstrip("/"),
-           "token": os.environ.get("ROUTER_TOKEN") or "",
-           "provider": (os.environ.get("USAGE_PROVIDER")
-                        or os.environ.get("REG_ROUTER_PROVIDER") or "a").strip()}
-    try:
-        with open(ROUTER_CFG_FILE, "r", encoding="utf-8") as f:
-            saved = json.load(f)
-        for k in ("url", "token", "provider"):
-            if isinstance(saved.get(k), str) and saved[k]:
-                cfg[k] = saved[k]
-        cfg["url"] = cfg["url"].rstrip("/")
-    except Exception:
-        pass
-    return cfg
-
-
-ROUTER_CFG = _load_router_cfg()
-
-uw.BASE = ROUTER_CFG["url"]
-uw.PROVIDER = ROUTER_CFG["provider"]
-uw.TOKEN = ROUTER_CFG["token"]
-uw.NINE_TOKEN = nine_cli_token()
-
-
-def _auth_headers(token: str, extra: dict | None = None) -> dict:
-    h = {"Accept": "application/json"}
-    nt = nine_cli_token()
-    if nt:
-        h["x-9r-cli-token"] = nt
-    if token:
-        h["Authorization"] = "Bearer " + token
-        h["x-api-key"] = token
-    if extra:
-        h.update(extra)
-    return h
-
-
-def _router_headers(extra: dict | None = None) -> dict:
-    return _auth_headers(ROUTER_CFG.get("token") or "", extra)
-
-
-def _router_get(base: str, token: str, path: str, timeout: float = 8.0):
-    req = urllib.request.Request(base.rstrip("/") + path,
-                                 headers=_auth_headers(token))
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        raw = r.read().decode("utf-8", "replace")
-    return json.loads(raw) if raw.strip().startswith(("{", "[")) else {}
-
-
-def _router_probe_error(e: Exception) -> str:
-    if isinstance(e, urllib.error.HTTPError):
-        if e.code in (401, 403):
-            return (f"HTTP {e.code} - the router's admin API wants a token. "
-                    "If the router (9router) runs on this machine the panel "
-                    "auto-detects it; otherwise set ROUTER_HOME to its data dir "
-                    "or paste the router API key into API token and press Load nodes.")
-        return f"HTTP {e.code} {e.reason}"
-    return f"{type(e).__name__}: {e}"
-
 
 def router_call(path: str, method: str = "GET", body: dict | None = None,
               timeout: float = 20.0):
     data = json.dumps(body).encode() if body is not None else None
-    headers = _router_headers({"Content-Type": "application/json"}
-                              if data is not None else None)
+    headers = {"Accept": "application/json"}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
     req = urllib.request.Request(uw.BASE + path, data=data, method=method,
                                  headers=headers)
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -152,131 +52,6 @@ def router_call(path: str, method: str = "GET", body: dict | None = None,
     except ValueError:
         body = {"raw": raw[:300]}
     return status, body
-
-
-VERSION_FILE = os.path.join(HERE, "VERSION")
-REPO = os.environ.get("UPDATE_REPO") or "nguoitinhmuahe/Token-Harbor-REG"
-REPO_URL = "https://github.com/" + REPO
-_RAW_VERSION = "https://raw.githubusercontent.com/" + REPO + "/main/VERSION"
-_VER_CACHE: dict = {"at": 0.0, "data": None}
-
-
-def _cur_version() -> str:
-    try:
-        with open(VERSION_FILE, "r", encoding="utf-8") as f:
-            return f.read().strip() or "?"
-    except Exception:
-        return "?"
-
-
-def _git(args, timeout: float = 30.0):
-    try:
-        r = subprocess.run(["git", "-C", HERE] + args, capture_output=True,
-                           text=True, encoding="utf-8", errors="replace",
-                           timeout=timeout)
-        return r.returncode, (r.stdout or "").strip(), (r.stderr or "").strip()
-    except Exception as e:
-        return 1, "", f"{type(e).__name__}: {e}"
-
-
-NOTICE_FILE = os.path.join(HERE, "NOTICE.json")
-
-
-def notice() -> dict:
-    cur = _cur_version()
-    out = {"version": cur, "changes": [], "discord": "", "welcome": ""}
-    try:
-        with open(NOTICE_FILE, "r", encoding="utf-8") as f:
-            j = json.load(f)
-        out["discord"] = str(j.get("discord") or "")
-        out["welcome"] = str(j.get("welcome") or "")
-        out["changes"] = list((j.get("changes") or {}).get(cur) or [])
-    except Exception:
-        pass
-    return out
-
-
-def check_version(force: bool = False) -> dict:
-    now = time.time()
-    if not force and _VER_CACHE["data"] and now - _VER_CACHE["at"] < 600:
-        return _VER_CACHE["data"]
-    cur = _cur_version()
-    is_git = os.path.isdir(os.path.join(HERE, ".git"))
-    out = {"current": cur, "latest": cur, "update_available": False,
-           "git": is_git, "repo": REPO, "url": REPO_URL, "checked": int(now),
-           "note": ""}
-    try:
-        req = urllib.request.Request(_RAW_VERSION,
-                                     headers={"User-Agent": "token-harbor-reg"})
-        with urllib.request.urlopen(req, timeout=5) as r:
-            out["latest"] = r.read().decode("utf-8", "replace").strip() or cur
-    except Exception as e:
-        out["note"] = "remote check failed: " + type(e).__name__
-    if is_git:
-        rc, local, _ = _git(["rev-parse", "HEAD"])
-        if rc == 0:
-            out["local_sha"] = local[:8]
-        try:
-            req = urllib.request.Request(
-                f"https://api.github.com/repos/{REPO}/commits/main",
-                headers={"Accept": "application/vnd.github+json",
-                         "User-Agent": "token-harbor-reg"})
-            with urllib.request.urlopen(req, timeout=6) as r:
-                j = json.loads(r.read().decode("utf-8", "replace"))
-            out["remote_sha"] = (j.get("sha") or "")[:8]
-        except Exception:
-            pass
-        if out.get("local_sha") and out.get("remote_sha"):
-            out["update_available"] = out["local_sha"] != out["remote_sha"]
-    if out["latest"] != cur:
-        out["update_available"] = True
-    _VER_CACHE["at"] = now
-    _VER_CACHE["data"] = out
-    return out
-
-
-def do_update() -> dict:
-    if os.path.isdir(os.path.join(HERE, ".git")):
-        rc, out, err = _git(["pull", "--ff-only"])
-        _VER_CACHE["data"] = None
-        tail = (out + ("\n" + err if err else "")).strip()[-500:]
-        return {"ok": rc == 0, "restart": rc == 0, "how": "git",
-                "msg": tail or ("git pull rc=" + str(rc))}
-
-    url = f"https://github.com/{REPO}/archive/refs/heads/main.zip"
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "token-harbor-reg"})
-        with urllib.request.urlopen(req, timeout=60) as r:
-            data = r.read()
-    except Exception as e:
-        return {"ok": False, "restart": False, "how": "zip",
-                "msg": f"download failed: {type(e).__name__}: {e}"}
-
-    keep = {"router.json", "tokens.txt", "accounts.txt", ".env", ".env.bak"}
-    skip_dirs = ("logs/", "debug/")
-    n = 0
-    try:
-        with zipfile.ZipFile(io.BytesIO(data)) as z:
-            for m in z.namelist():
-                parts = m.split("/", 1)
-                if len(parts) < 2 or not parts[1] or m.endswith("/"):
-                    continue
-                rel = parts[1]
-                base = os.path.basename(rel)
-                if base in keep or rel.startswith(skip_dirs) or base.endswith(".db"):
-                    continue
-                dst = os.path.join(HERE, *rel.split("/"))
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                with z.open(m) as src, open(dst, "wb") as out:
-                    shutil.copyfileobj(src, out)
-                n += 1
-    except Exception as e:
-        return {"ok": False, "restart": False, "how": "zip",
-                "msg": f"extract failed: {type(e).__name__}: {e}"}
-    _VER_CACHE["data"] = None
-    _NINE_TOK["v"] = None
-    return {"ok": True, "restart": True, "how": "zip",
-            "msg": f"downloaded and wrote {n} files from {REPO}@main"}
 
 
 def _int(v, default: int) -> int:
@@ -293,8 +68,9 @@ def _open_log(name: str):
     path = os.path.join(LOG_DIR, name)
     try:
         if os.path.getsize(path) > LOG_MAX_MB * 1024 * 1024:
+            bak = path + ".1"
             try:
-                os.replace(path, path + ".1")
+                os.replace(path, bak)
             except Exception:
                 pass
     except OSError:
@@ -303,20 +79,6 @@ def _open_log(name: str):
         return open(path, "a", encoding="utf-8", errors="replace")
     except Exception:
         return None
-
-
-def _wdog(msg: str, *args) -> None:
-    try:
-        line = time.strftime("%H:%M:%S ") + (msg % args if args else msg)
-    except Exception:
-        line = f"{time.strftime('%H:%M:%S')} {msg}"
-    print("[wdog] " + line, flush=True)
-    try:
-        with open(os.path.join(LOG_DIR, "watchdog.log"), "a",
-                  encoding="utf-8", errors="replace") as f:
-            f.write(line + "\n")
-    except Exception:
-        pass
 
 
 def tokens_keys() -> list[str]:
@@ -400,6 +162,7 @@ class Runner:
             env = dict(os.environ)
             env.update({
                 "PYTHONIOENCODING": "utf-8",
+                "REG_LAUNCHED_BY": "webui",
                 "REG_COUNT": str(_int(cfg.get("count"), 10)),
                 "REG_CONCURRENT": str(max(1, _int(cfg.get("concurrent"), 5))),
                 "REG_PER_IP": str(max(1, _int(cfg.get("per_ip"), 5))),
@@ -407,16 +170,12 @@ class Runner:
                 "REG_APPEND": "1",
                 "REG_VERBOSE": "1",
                 "REG_WEB": "1" if cfg.get("web", True) else "0",
-                "REG_ROUTER": "1" if cfg.get("prov", True) else "0",
+                "REG_NINE": "1" if cfg.get("prov", True) else "0",
                 "REG_HEADLESS": "1" if cfg.get("headless", True) else "0",
-                "MAIL_PROVIDER": str(cfg.get("mail") or "mailtm"),
             })
-            if cfg.get("router_provider"):
-                env["REG_ROUTER_PROVIDER"] = str(cfg["router_provider"])
-            env["ROUTER_URL"] = ROUTER_CFG["url"]
-            env["ROUTER_TOKEN"] = ROUTER_CFG["token"]
-            env["ROUTER_CLI_TOKEN"] = nine_cli_token()
-            env["REG_ROUTER_PROVIDER"] = ROUTER_CFG["provider"]
+            if cfg.get("nine_provider"):
+                env["REG_NINE_PROVIDER"] = str(cfg["nine_provider"])
+            env["MAIL_PROVIDER"] = str(cfg.get("mail") or "custom")
             os.makedirs(LOG_DIR, exist_ok=True)
             stamp = time.strftime("%Y%m%d_%H%M%S")
             self.logfile = os.path.join(LOG_DIR, f"reg_{stamp}.log")
@@ -424,6 +183,13 @@ class Runner:
                 f = open(self.logfile, "w", encoding="utf-8", errors="replace")
             except Exception:
                 f = None
+            if f:
+                try:
+                    f.write(f"[PANEL] run started {time.strftime('%Y-%m-%d %H:%M:%S')}"
+                            f" | cfg={json.dumps(cfg, ensure_ascii=False)}\n")
+                    f.flush()
+                except Exception:
+                    pass
             creation = 0x00000200 if os.name == "nt" else 0
             try:
                 self.proc = subprocess.Popen(
@@ -488,22 +254,15 @@ class Runner:
         if m:
             self.stats[m.group(1)] = m.group(2)
             self.ok = sum(1 for v in self.stats.values() if v == "live")
-        m = re.match(r"\[DONE\] (\S+)", line)
-        if m:
-            self.stats[m.group(1)] = "live"
-            self.ok = sum(1 for v in self.stats.values() if v == "live")
-        m = re.match(r"\[FAIL\] (\S+)", line)
-        if m:
-            self.stats.setdefault(m.group(1), "fail")
         m = re.search(r"\[START\] Total: (\d+)", line)
         if m:
             self.total = int(m.group(1))
             self.remaining = self.total
-        m = re.search(r"\[BATCH\] left (\d+)/(\d+)", line)
+        m = re.search(r"\[BATCH\] còn (\d+)/(\d+)", line)
         if m:
             self.remaining = int(m.group(1))
             self.total = int(m.group(2))
-        m = re.search(r"elapsed (\d+):(\d+) \| ([\d.]+) acc/h", line)
+        m = re.search(r"thời gian (\d+):(\d+) \| ([\d.]+) acc/h", line)
         if m:
             self.rate = f"{m.group(3)} acc/h"
 
@@ -679,13 +438,12 @@ class Usage:
 USAGE = Usage()
 
 
-import pool as npool
+import nine_pool as npool
 
 GATE_PORT = _int(os.environ.get("GATE_PORT"), 20130)
 GATE_URL = f"http://127.0.0.1:{GATE_PORT}"
-GATE_SCRIPT = os.path.join(HERE, "gate.py")
-VPN_SCRIPT = os.path.join(HERE, "rotator.py")
-POOL_SCRIPT = os.path.join(HERE, "pool.py")
+GATE_SCRIPT = os.path.join(HERE, "nine_gate.py")
+VPN_SCRIPT = os.path.join(HERE, "nine_vpn.py")
 QUOTA_JSON = os.path.join(HERE, ".pool_quota.json")
 VPN_TRIG = os.path.join(HERE, ".vpn_rotate_req")
 VPN_STATE = os.path.join(HERE, ".vpn_state.json")
@@ -745,8 +503,7 @@ class Gate:
             env.update({"PYTHONIOENCODING": "utf-8", "GATE_RPM": str(self.rpm),
                         "GATE_VPN": self.vpn})
             env.setdefault("GATE_KEYPOOL", "1")
-            boot = os.path.join(HERE, "gate_boot.py")
-            if os.path.exists(boot):
+            if os.path.exists(os.path.join(HERE, "gate_boot.py")):
                 try:
                     f = _open_log("gate_web.log")
                     self.proc = subprocess.Popen(
@@ -763,7 +520,7 @@ class Gate:
             try:
                 f = _open_log("gate_web.log")
                 self.proc = subprocess.Popen(
-                    [sys.executable, "-u", GATE_SCRIPT], cwd=HERE, env=env,
+                    [sys.executable, "-u", "nine_gate.py"], cwd=HERE, env=env,
                     stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                     creationflags=0x00000200 if os.name == "nt" else 0)
                 self.own = True
@@ -792,8 +549,8 @@ class Gate:
                 try:
                     if self.stats():
                         if down:
-                            _wdog("gateway answered again on %s (was down %.0fs)",
-                                  GATE_URL, time.time() - since)
+                            WDOG.info("gateway answered again on %s (was down %.0fs)",
+                                      GATE_URL, time.time() - since)
                         down = 0
                         continue
                     if not self.wanted:
@@ -804,20 +561,20 @@ class Gate:
                         continue
                     if not since:
                         since = time.time()
-                    _wdog("gateway silent on %s (%d probes) -> restarting",
-                          GATE_URL, down)
+                    WDOG.warn("gateway silent on %s (%d probes) -> restarting",
+                              GATE_URL, down)
                     with self.lock:
                         self.proc = None
                         self.own = False
                     ok, msg = self.start()
-                    _wdog("restart: %s", msg)
+                    WDOG.info("restart: %s", msg)
                     if self.stats():
-                        _wdog("gateway up on %s (down %.0fs)", GATE_URL,
-                              time.time() - since)
+                        WDOG.info("gateway up on %s (down %.0fs)",
+                                  GATE_URL, time.time() - since)
                         down = 0
                         since = 0.0
-                except Exception as e:
-                    _wdog("watchdog iteration failed: %r", e)
+                except Exception:
+                    WDOG.exc("watchdog iteration failed")
         threading.Thread(target=loop, daemon=True).start()
 
     def set_rpm(self, rpm) -> None:
@@ -845,7 +602,7 @@ class Gate:
             try:
                 f = _open_log("vpn_rotate.log")
                 self.rot = subprocess.Popen(
-                    [sys.executable, "-u", VPN_SCRIPT], cwd=HERE, env=env,
+                    [sys.executable, "-u", "nine_vpn.py"], cwd=HERE, env=env,
                     stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                     creationflags=0x00000200 if os.name == "nt" else 0)
             except Exception as e:
@@ -951,17 +708,27 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(self._keys())
             if p == "/api/providers":
                 return self._json(self._providers())
-            if p == "/api/router":
-                return self._json(self._router_view())
-            if p == "/api/version":
-                return self._json(check_version("force" in q))
             if p == "/api/usage":
                 since = _int((q.get("since") or ["0"])[0], 0)
                 return self._json(USAGE.snapshot(since))
+            if p == "/api/sessions":
+                try:
+                    with urllib.request.urlopen(GATE_URL + "/gate/sessions",
+                                                timeout=3) as r:
+                        return self._json(json.loads(r.read().decode("utf-8", "replace")))
+                except Exception as e:
+                    return self._json({"error": f"gateway {type(e).__name__}",
+                                       "rows": [], "totals": {}, "count": 0})
+            if p == "/api/live":
+                try:
+                    with urllib.request.urlopen(GATE_URL + "/gate/live",
+                                                timeout=3) as r:
+                        return self._json(json.loads(r.read().decode("utf-8", "replace")))
+                except Exception as e:
+                    return self._json({"error": f"gateway {type(e).__name__}",
+                                       "rows": [], "count": 0, "tok_s": 0})
             if p == "/api/accounts":
                 return self._json({"rows": accounts_rows()})
-            if p == "/api/notice":
-                return self._json(notice())
             return self._json({"error": "not found"}, 404)
         except Exception as e:
             return self._json({"error": f"{type(e).__name__}: {e}"}, 500)
@@ -1007,18 +774,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(self._pool_refresh(bool(b.get("revive", True))))
             if p == "/api/quota/scan":
                 return self._json(self._quota_scan())
-            if p == "/api/router":
-                return self._json(self._router_save(b))
-            if p == "/api/router/probe":
-                return self._json(self._router_view(
-                    {"url": b.get("url") or ROUTER_CFG["url"],
-                     "token": b.get("token", "")}))
-            if p == "/api/update":
-                return self._json(do_update())
             if p == "/api/reg":
                 if _int(b.get("count"), 0) < 1:
                     return self._json({"ok": False, "msg": "accounts must be >= 1"})
-                if str(b.get("net") or "express") not in ("express", "direct"):
+                if str(b.get("net") or "express") not in ("express", "direct", "nest", "v6"):
                     return self._json({"ok": False, "msg": "invalid network"})
                 ok, msg = RUNNER.start(b)
                 return self._json({"ok": ok, "msg": msg})
@@ -1083,65 +842,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": False, "msg": f"HTTP {e.code} {detail}"}, 200)
         except Exception as e:
             return self._json({"ok": False, "msg": f"{type(e).__name__}: {e}"}, 500)
-
-    def _router_view(self, override: dict | None = None) -> dict:
-        base = (override.get("url") if override else None) or ROUTER_CFG["url"]
-        if override is not None and "token" in override:
-            token = override.get("token") or ""
-        else:
-            token = ROUTER_CFG["token"]
-        out = {"url": base, "provider": ROUTER_CFG["provider"],
-               "token_set": bool(token), "nine_token_set": bool(nine_cli_token()),
-               "nodes": [], "ok": False, "error": None}
-        try:
-            d = _router_get(base, token, "/api/provider-nodes")
-            nodes = d.get("nodes") if isinstance(d, dict) else d
-            cnt: dict = {}
-            try:
-                pv = _router_get(base, token, "/api/providers")
-                conns = pv.get("connections") if isinstance(pv, dict) else pv
-                for c in (conns or []):
-                    cnt[c.get("provider")] = cnt.get(c.get("provider"), 0) + 1
-            except Exception:
-                pass
-            out["nodes"] = [{"id": n.get("id"), "name": n.get("name") or "?",
-                             "connections": cnt.get(n.get("id"), 0),
-                             "base": ((n.get("data") or {}).get("baseUrl")
-                                      or n.get("baseUrl") or "")}
-                            for n in (nodes or [])]
-            out["ok"] = True
-        except Exception as e:
-            out["error"] = _router_probe_error(e)
-        return out
-
-    def _router_save(self, b: dict) -> dict:
-        url = str(b.get("url") or "").strip().rstrip("/")
-        if url and not url.startswith(("http://", "https://")):
-            return {"saved": False,
-                    "msg": "router URL must start with http:// or https://"}
-        prov = str(b.get("provider") or "").strip()
-        tok = b.get("token")
-        if url:
-            ROUTER_CFG["url"] = url
-        if prov:
-            ROUTER_CFG["provider"] = prov
-        if isinstance(tok, str) and tok.strip():
-            ROUTER_CFG["token"] = tok.strip()
-        elif b.get("clear_token"):
-            ROUTER_CFG["token"] = ""
-        try:
-            with open(ROUTER_CFG_FILE, "w", encoding="utf-8") as f:
-                json.dump(ROUTER_CFG, f, indent=2)
-        except Exception as e:
-            return {"saved": False, "msg": f"could not save: {e}"}
-        uw.BASE = ROUTER_CFG["url"]
-        uw.PROVIDER = ROUTER_CFG["provider"]
-        uw.TOKEN = ROUTER_CFG["token"]
-        self.server.__dict__.pop("_node", None)
-        out = self._router_view()
-        out["saved"] = True
-        out["msg"] = "saved"
-        return out
 
     def _node_id(self) -> str:
         if not hasattr(self.server, "_node"):
@@ -1235,7 +935,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 f = _open_log("quota_web.log")
                 GATE.quota_proc = subprocess.Popen(
-                    [sys.executable, "-u", POOL_SCRIPT], cwd=HERE, env=env,
+                    [sys.executable, "-u", "nine_pool.py"], cwd=HERE, env=env,
                     stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                     creationflags=0x00000200 if os.name == "nt" else 0)
             except Exception as e:
@@ -1467,7 +1167,8 @@ def main() -> int:
     if str(GATE.vpn).strip().lower() not in ("0", "false", "no", "off", ""):
         ok, msg = GATE.rot_start()
         print(f"[i] IP rotator: {msg}")
-    print(f"[i] supervisor (guard): {ensure_guard()}")
+    msg = ensure_guard()
+    print(f"[i] supervisor (guard): {msg}")
     print(f"[i] dashboard: http://127.0.0.1:{PORT}")
     print("[i] Ctrl+C to stop")
     try:

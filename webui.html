@@ -212,13 +212,13 @@ tr.new td{animation:rowin .9s ease-out}
       <button data-tab="reg"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v18M3 12h18" stroke-linecap="round"/></svg>Register <span class="bd" id="nb-reg"></span></button>
       <button data-tab="keys"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2 20 3m-3 0 3 3m-6 0 2 2" stroke-linecap="round"/></svg>Keys <span class="bd" id="nb-keys"></span></button>
       <button data-tab="usage"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19V5m5 14V9m5 10v-7m5 7V7" stroke-linecap="round"/></svg>Usage <span class="bd" id="nb-usage"></span></button>
+      <button data-tab="sessions"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8Z" stroke-linejoin="round"/><path d="M8 12h7" stroke-linecap="round"/></svg>Sessions <span class="bd" id="nb-sessions"></span></button>
       <button data-tab="prov"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14 0 18M12 3c-3 3.5-3 14 0 18" stroke-linecap="round"/></svg>Providers <span class="bd" id="nb-prov"></span></button>
       <button data-tab="gate"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8Z" stroke-linejoin="round"/></svg>Gateway / IP <span class="bd" id="nb-gate"></span></button>
     </nav>
     <div class="foot">
       <div>dashboard <b id="foot-host">localhost</b></div>
       <div style="margin-top:4px">gateway <b id="foot-gate">?</b></div>
-      <div style="margin-top:4px">version <b id="foot-ver">?</b></div>
     </div>
   </aside>
 
@@ -230,16 +230,6 @@ tr.new td{animation:rowin .9s ease-out}
       </div>
       <div class="pills" id="pills"></div>
     </header>
-
-    <div class="card hide" id="upd" style="margin-bottom:14px;border-color:#f59e0b">
-      <div class="flex">
-        <b>New version available</b>
-        <span class="hint" id="upd-txt"></span>
-        <div class="spacer"></div>
-        <button class="btn acc" id="upd-go">Update now</button>
-        <button class="btn" id="upd-later">Later</button>
-      </div>
-    </div>
 
     <section class="view on" id="v-overview">
       <div class="card" style="margin-bottom:14px">
@@ -352,12 +342,14 @@ tr.new td{animation:rowin .9s ease-out}
             <select id="c-net">
               <option value="express" selected>express (rotate host)</option>
               <option value="direct">direct (existing VPN)</option>
+              <option value="nest">nest (proxy)</option>
             </select>
           </label>
           <label>mail
             <select id="c-mail">
-              <option value="mailtm" selected>mail.tm</option>
-              <option value="random">random (different service per attempt)</option>
+              <option value="custom" selected>custom domain (axiph)</option>
+              <option value="random">random (any temp-mail)</option>
+              <option value="mailtm">mail.tm</option>
               <option value="duckmail">duckmail.sbs</option>
               <option value="guerrilla">guerrilla mail</option>
               <option value="tempmailio">temp-mail.io</option>
@@ -377,21 +369,6 @@ tr.new td{animation:rowin .9s ease-out}
           <span class="hint" id="r-prog-txt"></span>
         </div>
         <div class="hint" id="r-cfg" style="margin-top:10px"></div>
-      </div>
-      <div class="card" style="margin-top:14px">
-        <div class="flex" style="margin-bottom:9px">
-          <h3 style="margin:0">where new keys go</h3>
-          <span class="hint" id="rdest-meta">—</span>
-          <div class="spacer"></div>
-          <button class="btn" id="rdest-load">Load nodes</button>
-          <button class="btn acc" id="rdest-save">Save</button>
-        </div>
-        <div class="row">
-          <label style="flex:1">router URL<input id="rdest-url" placeholder="http://127.0.0.1:20128" style="min-width:230px"></label>
-          <label style="flex:1">API token<input id="rdest-token" type="password" placeholder="blank = keep / none" style="min-width:190px"></label>
-          <label style="flex:1">provider node<input id="rdest-prov" list="rdest-prov-list" placeholder="node name or id" style="min-width:200px"><datalist id="rdest-prov-list"></datalist></label>
-        </div>
-        <div class="hint" style="margin-top:8px">every live key is added to the provider node picked here. if the router's admin API asks for a key, paste it in <b>API token</b> and press <b>Load nodes</b> to see the list; leave it blank when the router needs no auth. saved to <span class="mono">router.json</span>.</div>
       </div>
       <div class="card" style="margin-top:14px">
         <div class="flex" style="margin-bottom:9px">
@@ -445,6 +422,36 @@ tr.new td{animation:rowin .9s ease-out}
       <div class="card pad0">
         <div class="tw">
           <table><thead><tr><th>account</th><th>key tail</th><th>used</th><th>req</th><th>reset</th><th>status</th><th>router</th></tr></thead><tbody id="u-body"></tbody></table>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="v-sessions">
+      <div class="card" style="margin-bottom:14px">
+        <div class="flex">
+          <button class="btn" id="s-ref">Refresh</button>
+          <label class="chk"><input id="s-auto" type="checkbox" checked> auto 3s</label>
+          <div class="spacer"></div>
+          <span class="hint" id="s-meta">—</span>
+        </div>
+        <div class="hint" style="margin-top:8px">token thật lấy ngay từ traffic qua gateway · gom theo session chat · không đọc file nào</div>
+      </div>
+      <div class="flex" id="s-stats" style="gap:14px;flex-wrap:wrap;margin-bottom:14px"></div>
+      <div class="card" style="margin-bottom:14px">
+        <div class="flex">
+          <b>Live</b>
+          <span class="hint" id="l-meta">—</span>
+          <div class="spacer"></div>
+          <span style="font-size:22px;font-weight:700" id="l-toks">0</span>
+          <span class="hint">tok/s đang chảy</span>
+        </div>
+        <div class="tw" style="margin-top:8px">
+          <table><thead><tr><th>req</th><th>model</th><th>elapsed</th><th>out</th><th>tok/s</th><th>state</th></tr></thead><tbody id="l-body"></tbody></table>
+        </div>
+      </div>
+      <div class="card pad0">
+        <div class="tw">
+          <table><thead><tr><th>#</th><th>session<span class="hint"> · first message</span></th><th>model</th><th>reqs</th><th>in</th><th>out</th><th>cache r/w</th><th>tok/s</th><th>total</th><th>last seen</th></tr></thead><tbody id="s-body"></tbody></table>
         </div>
       </div>
     </section>
@@ -550,7 +557,8 @@ function busy(btn,label){
 const TITLES={overview:['Overview','self-hosted key pool · gateway'],
   reg:['Register','register new accounts + live log'], keys:['Keys','keys in pool vs router'],
   usage:['Usage','scan quota per account'], prov:['Providers','account list in the router'],
-  gate:['Gateway / IP','throttle + IP rotation']};
+  gate:['Gateway / IP','throttle + IP rotation'],
+  sessions:['Sessions','per-chat tokens, captured live at the gateway']};
 let tab='overview';
 $$('#nav button').forEach(b=>{ b.onclick=()=>{
   tab=b.dataset.tab;
@@ -560,7 +568,8 @@ $$('#nav button').forEach(b=>{ b.onclick=()=>{
   if(tab==='keys') loadKeys();
   if(tab==='usage') loadUsage();
   if(tab==='prov') loadProviders();
-  if(tab==='reg') loadRouter();
+  clearTimeout(sTimer);
+  if(tab==='sessions'){ loadSessions(); sAuto(); loadLive(); lAuto(); }
 };});
 
 let lastSeq=0, logFirst=true, stopSent=false;
@@ -727,45 +736,6 @@ async function pullLog(){
   lastSeq=d.seq; if($('#c-auto').checked) box.scrollTop=box.scrollHeight;
 }
 
-// ---- where new keys go (router + provider node)
-function fillRouter(d){
-  const nodes=d.nodes||[], cur=String(d.provider||'');
-  $('#rdest-prov-list').innerHTML = nodes.map(n=>
-    `<option value="${enc(n.name)}">${enc(n.id)} · ${n.connections} keys${n.base?' · '+enc(n.base):''}</option>`).join('');
-  const inp=$('#rdest-prov');
-  if(!inp.value) inp.value = cur || (nodes[0]?nodes[0].name:'');
-  if(d.url && !$('#rdest-url').value) $('#rdest-url').value=d.url;
-  $('#rdest-meta').textContent = d.ok
-    ? `reachable · ${nodes.length} node(s)${d.token_set?' · token set':''}${d.nine_token_set?' · 9router auto':''}`
-    : ('\u26a0 '+(d.error||'unreachable'));
-}
-async function loadRouter(){
-  let d; try{ d=await api('/api/router'); }
-  catch(e){ $('#rdest-meta').textContent='panel error: '+e.message; return; }
-  fillRouter(d);
-}
-async function probeRouter(){
-  const done=busy($('#rdest-load'),'loading'); if(!done) return;
-  try{
-    const d=await api('/api/router/probe',{url:$('#rdest-url').value.trim(),token:$('#rdest-token').value});
-    fillRouter(d);
-    if(!d.ok) toast('router: '+(d.error||'failed'), true);
-    else toast(`${(d.nodes||[]).length} provider node(s)`);
-  }catch(e){ toast('server error: '+e.message,true); }
-  finally{ done(); }
-}
-$('#rdest-load').onclick=probeRouter;
-$('#rdest-save').onclick=async()=>{
-  const done=busy($('#rdest-save'),'saving'); if(!done) return;
-  try{
-    const r=await api('/api/router',{url:$('#rdest-url').value.trim(),token:$('#rdest-token').value,provider:$('#rdest-prov').value});
-    $('#rdest-token').value='';
-    toast(r.saved?`saved → ${r.provider||'?'} on ${r.url||'?'}`:('error: '+(r.msg||'')),!r.saved);
-    loadRouter();
-  }catch(e){ toast('server error: '+e.message,true); }
-  finally{ done(); }
-};
-
 $('#btn-start').onclick=async()=>{
   const cfg={count:+$('#c-count').value,concurrent:+$('#c-conc').value,per_ip:+$('#c-perip').value,
     net:$('#c-net').value,web:$('#c-web').checked,prov:$('#c-prov').checked,headless:$('#c-head').checked,
@@ -915,6 +885,78 @@ $('#u-off').onclick=async()=>{
 };
 $('#u-q').oninput=renderUsage; $('#u-only-on').onchange=renderUsage;
 
+// ---- sessions (per-chat token ledger, read from the gateway) ----
+let sTimer=null;
+function sStat(label,val,sub){
+  return `<div class="card" style="min-width:150px;flex:1"><div class="hint">${enc(label)}</div>
+    <div style="font-size:22px;font-weight:700;margin-top:2px">${val}</div>
+    <div class="hint" style="margin-top:2px">${sub||''}</div></div>`;
+}
+async function loadSessions(){
+  let d; try{ d=await api('/api/sessions'); }
+  catch(e){
+    try{ d=await (await fetch('http://127.0.0.1:20130/gate/sessions')).json(); }
+    catch(e2){ $('#s-meta').textContent='gateway không trả lời'; return; }
+  }
+  const rows=d.rows||[], t=d.totals||{};
+  if(d.error && !rows.length) $('#s-meta').textContent='gateway: '+d.error;
+  const tokens=(t.in||0)+(t.out||0);
+  const max=Math.max(1,...rows.map(r=>(r.in||0)+(r.out||0)));
+  const top=rows[0];
+  $('#s-meta').textContent=`${rows.length} session · ${nInt(t.reqs||0)} request · cập nhật ${new Date().toLocaleTimeString()}`;
+  $('#nb-sessions').textContent=rows.length?String(rows.length):'';
+  $('#s-stats').innerHTML =
+    sStat('sessions', nInt(rows.length), 'cuộc chat đã thấy') +
+    sStat('tổng token', nInt(tokens), `in ${nInt(t.in||0)} · out ${nInt(t.out||0)}`) +
+    sStat('requests', nInt(t.reqs||0), 'qua gateway') +
+    sStat('tok/s tổng', (t.tok_s?Number(t.tok_s).toFixed(1):'—'), 'output token/giây') +
+    sStat('ăn nhiều nhất', top?nInt((top.in||0)+(top.out||0)):'—', top?enc((top.title||top.label||'').slice(0,36)):'');
+  $('#s-body').innerHTML = rows.map((r,i)=>{
+    const tot=(r.in||0)+(r.out||0), w=Math.max(2,tot/max*100);
+    const err=r.err?` <span style="color:#f87171">· ${r.err} lỗi</span>`:'';
+    const ttl=(r.title&&r.title!==r.label)?`<div class="hint" style="margin-top:2px">${enc(r.title)}</div>`:'';
+    return `<tr><td class="mono">${i+1}</td>
+      <td><span class="mono">${enc(r.label||'-')}</span>${err}${ttl}</td>
+      <td class="mono">${enc(r.model||'-')}</td>
+      <td>${nInt(r.reqs||0)}</td>
+      <td class="mono">${nInt(r.in||0)}</td>
+      <td class="mono">${nInt(r.out||0)}</td>
+      <td class="mono">${nInt(r.cache_r||0)} / ${nInt(r.cache_w||0)}</td>
+      <td class="mono">${r.tok_s?Number(r.tok_s).toFixed(1):'-'}</td>
+      <td><div style="display:flex;align-items:center;gap:8px"><b class="mono">${nInt(tot)}</b>
+        <span style="flex:1;min-width:40px;height:6px;border-radius:3px;background:rgba(255,255,255,.08);overflow:hidden"><i style="display:block;height:100%;width:${w}%;background:linear-gradient(90deg,#4ade80,#38bdf8)"></i></span></div></td>
+      <td class="hint">${r.last?new Date(r.last*1000).toLocaleTimeString():'-'}</td></tr>`;
+  }).join('') || '<tr><td colspan="9" class="hint" style="padding:14px">chưa thấy session nào — bắn 1 request qua gateway đi</td></tr>';
+}
+function sAuto(){ clearTimeout(sTimer);
+  if(tab==='sessions' && $('#s-auto') && $('#s-auto').checked)
+    sTimer=setTimeout(async()=>{ await loadSessions(); sAuto(); },3000); }
+$('#s-ref').onclick=()=>loadSessions();
+$('#s-auto').onchange=sAuto;
+
+// ---- live tok/s (realtime from gateway stream) ----
+let lTimer=null;
+async function loadLive(){
+  let d; try{ d=await api('/api/live'); }
+  catch(e){
+    try{ d=await (await fetch('http://127.0.0.1:20130/gate/live')).json(); }
+    catch(e2){ $('#l-meta').textContent='gateway không trả lời'; return; }
+  }
+  const rows=d.rows||[];
+  $('#l-toks').textContent=(d.tok_s||0).toFixed?Number(d.tok_s||0).toFixed(1):(d.tok_s||0);
+  $('#l-meta').textContent=`${d.busy||0} đang chạy · ${rows.length} gần đây · out ${nInt(d.out_tok||0)} tok`;
+  $('#l-body').innerHTML = rows.map(r=>{
+    const st=r.done?'<span class="hint">xong</span>':'<b style="color:#4ade80">đang chảy</b>';
+    return `<tr><td class="mono">#${r.rid||'-'}</td><td class="mono">${enc(r.model||'-')}</td>
+      <td class="mono">${(r.elapsed||0).toFixed?Number(r.elapsed||0).toFixed(1):r.elapsed}s</td>
+      <td class="mono">${nInt(Math.round(r.tok||0))}</td>
+      <td><b class="mono">${(r.tok_s||0).toFixed?Number(r.tok_s||0).toFixed(1):r.tok_s}</b></td>
+      <td>${st}</td></tr>`;
+  }).join('') || '<tr><td colspan="6" class="hint" style="padding:12px">chưa có request nào đang chảy</td></tr>';
+}
+function lAuto(){ clearTimeout(lTimer);
+  if(tab==='sessions') lTimer=setTimeout(async()=>{ await loadLive(); lAuto(); },1500); }
+
 document.addEventListener('click',async ev=>{
   const b=ev.target.closest('[data-toggle]'); if(!b) return;
   const id=b.dataset.toggle, was=b.dataset.active==='1', row=uRows.find(r=>r.id===id);
@@ -984,72 +1026,10 @@ $('#rt-stop').onclick=async()=>{ const d=busy($('#rt-stop'),'stopping'); if(!d)r
   try{ const r=await api('/api/vpn/stop',{}); toast(r.ok?'✓ '+r.msg:'error: '+r.msg,!r.ok); }
   catch(e){ toast(e.message,true); } finally{ d(); tickOv(); } };
 
-// ---- version / update notice
-async function checkUpdate(force){
-  let d; try{ d=await api('/api/version'+(force?'?force=1':'')); }catch(e){ return; }
-  const fv=$('#foot-ver'); if(fv) fv.textContent=(d.current||'?')+(d.git?' · git':'');
-  const bar=$('#upd'); if(!bar) return;
-  if(d.update_available && !sessionStorage.getItem('upd-dismiss')){
-    $('#upd-txt').textContent=`installed ${d.current} · latest ${d.latest}`
-      +(d.local_sha?` · ${d.local_sha}→${d.remote_sha||'?'}`:'');
-    bar.classList.remove('hide');
-  } else bar.classList.add('hide');
-}
-$('#upd-go').onclick=async()=>{
-  const done=busy($('#upd-go'),'updating'); if(!done) return;
-  try{ const r=await api('/api/update',{});
-    toast(r.ok?'updated - restart the panel to apply':('error: '+r.msg), !r.ok);
-    if(r.ok) setTimeout(()=>location.reload(),1500);
-    else await checkUpdate(true);
-  }catch(e){ toast('server error: '+e.message,true); } finally{ done(); }
-};
-$('#upd-later').onclick=()=>{ sessionStorage.setItem('upd-dismiss','1'); $('#upd').classList.add('hide'); };
-
 tick(); setInterval(tick,2000);
 tickOv(); setInterval(tickOv,3000);
 loadKeys();
-loadRouter();
-checkUpdate(); setInterval(()=>checkUpdate(true), 1800000);
 const fh=$('#foot-host'); if(fh) fh.textContent=location.host||'localhost';
-
-/* ---- welcome / what's-new notice (once per version) -------------------- */
-async function showNotice(){
-  let n; try{ n=await api('/api/notice'); }catch(e){ return; }
-  if(!n || !n.version) return;
-  let seen=null; try{ seen=localStorage.getItem('th_notice'); }catch(e){}
-  if(seen===n.version) return;                 // dismissed for THIS version
-  const list=(n.changes||[]).map(c=>`<li>${esc(c)}</li>`).join('');
-  if(!n.discord && !list && !n.welcome) return;
-  const el=document.createElement('div');
-  el.id='th-notice';
-  el.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;'+
-    'align-items:center;justify-content:center;padding:18px;z-index:9999';
-  el.innerHTML=`<div class="card" role="dialog" aria-modal="true" aria-label="What is new"
-    style="max-width:620px;width:100%;max-height:82vh;overflow:auto">
-    <div class="flex" style="align-items:center;margin-bottom:8px">
-      <h3 style="margin:0">What's new in Token Harbor ${esc(n.version)}</h3><div class="spacer"></div>
-      <button class="btn" id="nt-x" aria-label="close">x</button>
-    </div>
-    ${list?`<ul style="margin:0 0 10px 18px;line-height:1.55">${list}</ul>`:''}
-    ${n.welcome?`<div class="hint" style="margin-bottom:10px">${esc(n.welcome)}</div>`:''}
-    ${n.discord?`<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-      <a class="btn acc" href="${esc(n.discord)}" target="_blank" rel="noopener noreferrer">Join our Discord</a>
-      <span class="hint">Questions, setups and updates - drop by any time.</span></div>`:''}
-    <div class="flex" style="margin-top:12px;justify-content:flex-end;gap:8px">
-      <button class="btn" id="nt-mute">Don't show again</button>
-      <button class="btn acc" id="nt-ok">Got it</button>
-    </div></div>`;
-  document.body.appendChild(el);
-  const close=()=>{ el.remove(); };
-  const mute=()=>{ try{ localStorage.setItem('th_notice', n.version); }catch(e){} close(); };
-  $('#nt-x').onclick=close; $('#nt-ok').onclick=close; $('#nt-mute').onclick=mute;
-  el.addEventListener('click',ev=>{ if(ev.target===el) close(); });
-  document.addEventListener('keydown',function onk(ev){
-    if(ev.key==='Escape'){ close(); document.removeEventListener('keydown',onk); }
-  });
-}
-function esc(s){ return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
-showNotice();
 </script>
 </body>
 </html>

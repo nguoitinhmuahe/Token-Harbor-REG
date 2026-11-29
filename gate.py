@@ -957,6 +957,63 @@ SESS_MAX = max(1, int(os.environ.get("GATE_SESS") or 200))
 SESS_BUF = 256 * 1024
 SESS_FILE = os.path.join(reglog.LOG_DIR, ".gate_sessions.json")
 
+_LIVE: dict = {}
+_LIVE_LOCK = threading.Lock()
+LIVE_TTL = float(os.environ.get("GATE_LIVE_TTL") or 20)
+_LIVE_RE = re.compile(rb'"(?:content|text|partial_json)"\s*:\s*"')
+
+
+def _live_begin(rid, model, sess_key):
+    with _LIVE_LOCK:
+        _LIVE[rid] = {"rid": rid, "model": model, "key": sess_key,
+                      "t0": time.monotonic(), "chars": 0, "tok_s": 0.0,
+                      "tok": 0.0, "done": False, "at": time.time()}
+
+
+def _live_chars(rid, n):
+    with _LIVE_LOCK:
+        e = _LIVE.get(rid)
+        if e is None:
+            return
+        e["chars"] += n
+        el = time.monotonic() - e["t0"]
+        e["tok"] = e["chars"] / 4.0
+        e["tok_s"] = round(e["tok"] / el, 2) if el > 0.05 else 0.0
+        e["at"] = time.time()
+
+
+def _live_end(rid, out_tok=0):
+    with _LIVE_LOCK:
+        e = _LIVE.get(rid)
+        if e is None:
+            return
+        el = time.monotonic() - e["t0"]
+        e["done"] = True
+        if out_tok:
+            e["tok"] = float(out_tok)
+        if el > 0.05 and e["tok"]:
+            e["tok_s"] = round(e["tok"] / el, 2)
+        e["at"] = time.time()
+
+
+def _live_json():
+    now = time.time()
+    with _LIVE_LOCK:
+        for k in [k for k, v in _LIVE.items()
+                  if v["done"] and now - v["at"] > LIVE_TTL]:
+            _LIVE.pop(k, None)
+        rows = []
+        for v in _LIVE.values():
+            r = dict(v)
+            r["elapsed"] = round(time.monotonic() - v["t0"], 1)
+            rows.append(r)
+    rows.sort(key=lambda r: r["at"], reverse=True)
+    busy = [r for r in rows if not r["done"]]
+    return {"count": len(rows), "busy": len(busy),
+            "tok_s": round(sum(r["tok_s"] for r in busy) / len(busy), 2) if busy else 0.0,
+            "out_tok": round(sum(r["tok"] for r in rows), 0),
+            "rows": rows[:40]}
+
 
 def _sess_load() -> None:
     try:
@@ -1500,6 +1557,19 @@ class Gate(BaseHTTPRequestHandler):
                 pass
             return
 
+        if path.startswith("/gate/live"):
+            out = json.dumps(_live_json(), ensure_ascii=False).encode()
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+            except Exception:
+                pass
+            return
+
         if path.startswith("/gate/sessions"):
             out = json.dumps(_sessions_json(), ensure_ascii=False).encode()
             try:
@@ -1534,6 +1604,8 @@ class Gate(BaseHTTPRequestHandler):
             skey, slabel, stitle = _session_of(jb, self.headers)
             sess = _sess_begin(skey, slabel, model, path, len(body or b""), stitle)
         self._sess = sess
+        self._rid = rid
+        self._model = model
         LOG.debug("req#%d %s len=%d", rid, label, len(body or b""))
         dump(">> REQUEST", f"#{rid} {label}", self.headers, body)
         probe_request(self.headers, f"{method} {path}", body)
@@ -2448,6 +2520,37 @@ class Gate(BaseHTTPRequestHandler):
         capture = getattr(self, "_sess", None) is not None
         buf = bytearray() if capture else None
         sent = 0
+        rid = getattr(self, "_rid", 0)
+        model = getattr(self, "_model", "-")
+        skey = (getattr(self, "_sess", None) or {}).get("key", "")
+        if streaming and rid:
+            _live_begin(rid, model, skey)
+        scan = bytearray()
+
+        def _feed(chunk: bytes) -> None:
+            if not rid or not streaming:
+                return
+            scan.extend(chunk)
+            n = 0
+            pos = 0
+            while True:
+                m = _LIVE_RE.search(scan, pos)
+                if m is None:
+                    break
+                start = m.end()
+                end = scan.find(b'"', start)
+                if end < 0:
+                    pos = start
+                    break
+                n += len(scan[start:end].decode("utf-8", "replace"))
+                pos = end + 1
+            if pos:
+                del scan[:pos]
+            if len(scan) > 4096:
+                del scan[:-64]
+            if n:
+                _live_chars(rid, n)
+
         try:
             if chunked:
                 while True:
@@ -2459,6 +2562,7 @@ class Gate(BaseHTTPRequestHandler):
                     self.wfile.write(b"\r\n")
                     self.wfile.flush()
                     sent += len(b)
+                    _feed(b)
                     if buf is not None:
                         buf += b
                         if len(buf) > SESS_BUF:
@@ -2473,12 +2577,15 @@ class Gate(BaseHTTPRequestHandler):
                     self.wfile.write(b)
                     self.wfile.flush()
                     sent += len(b)
+                    _feed(b)
                     if buf is not None:
                         buf += b
                         if len(buf) > SESS_BUF:
                             del buf[:len(buf) - SESS_BUF]
         except Exception:
             pass
+        if streaming and rid:
+            _live_end(rid)
         if buf is not None:
             self._sess_account(code, bytes(buf), sent)
 
