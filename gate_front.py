@@ -438,18 +438,36 @@ class Front(BaseHTTPRequestHandler):
 
         if path.startswith("/gate/stats"):
             order = self._order()
-            for i in order:
+            stats = {}
+            for i in range(len(PORTS)):
                 st = backend_stats(i, timeout=3.0)
                 if st is not None:
-                    with _LOCK:
-                        st["front"] = {"active": NAMES[i], "switches": _STATE["switches"],
-                                       "failovers": _STATE["failovers"],
-                                       "errors": _STATE["errors"],
-                                       "client_aborts": _STATE["client_aborts"],
-                                       "healthy": [NAMES[j] for j, h in
-                                                   enumerate(_STATE["healthy"]) if h]}
-                    return self._json(200, st)
-            return self._json(503, {"error": "no backend", "front": "degraded"})
+                    stats[i] = st
+            if not stats:
+                return self._json(503, {"error": "no backend", "front": "degraded"})
+            act = order[0] if order[0] in stats else sorted(stats)[0]
+            merged = dict(stats[act])
+            for f in ("total", "ok", "err429", "err503", "other", "retried",
+                      "throttled", "soft_err", "pool_ok", "pool_429", "pool_net",
+                      "pool_empty", "pool_dead", "pool_account", "pool_pruned",
+                      "pool_paused", "pool_noplan", "pool_swaps", "ip429_cool",
+                      "region_block", "blocked", "net_fail"):
+                vals = [v.get(f) for v in stats.values() if isinstance(v.get(f), (int, float))]
+                if vals:
+                    merged[f] = sum(vals)
+            with _LOCK:
+                merged["front"] = {
+                    "active": NAMES[act], "switches": _STATE["switches"],
+                    "failovers": _STATE["failovers"], "errors": _STATE["errors"],
+                    "client_aborts": _STATE["client_aborts"],
+                    "healthy": [NAMES[j] for j, h in
+                                enumerate(_STATE["healthy"]) if h],
+                    "backends": {NAMES[j]: {"total": s.get("total"),
+                                            "ok": s.get("ok"),
+                                            "err429": s.get("err429"),
+                                            "uptime_s": s.get("uptime_s")}
+                                 for j, s in stats.items()}}
+            return self._json(200, merged)
 
         if path.startswith("/front/health"):
             return self._json(200, {"ok": True})
