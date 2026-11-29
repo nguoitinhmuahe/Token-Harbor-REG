@@ -1911,6 +1911,11 @@ class Gate(BaseHTTPRequestHandler):
                     inflight[fut1] = k1
 
                 if not inflight:
+                    if _net == "v6" and not v6_available():
+                        _net = "v4"
+                        LOG.warn("req#%d %s IPv6 het source kha dung -> doi IPv4",
+                                 rid, label)
+                        continue
                     if net_cool_left(_net) > 0:
                         _other = "v4" if _net == "v6" else "v6"
                         if net_cool_left(_other) <= 0:
@@ -1920,6 +1925,8 @@ class Gate(BaseHTTPRequestHandler):
                             continue
                         _soon = min(net_cool_left("v6"), net_cool_left("v4"))
                         if _soon:
+                            if _net == "v6" and v6_available():
+                                continue
                             if self._direct_fallback(method, path, body, rid, label, jb, is_anth):
                                 return
                             self._soft(is_anth, model, want_stream,
