@@ -1922,7 +1922,7 @@ class Gate(BaseHTTPRequestHandler):
                      rid, label, before, len(b2))
         _net = net_pick()
         _net_cool = net_cool_left(_net)
-        hedge = int(os.environ.get("GATE_HEDGE") or 2)
+        hedge = int(os.environ.get("GATE_HEDGE") or 3)
         hedge_max = int(os.environ.get("GATE_HEDGE_MAX") or 3)
         _HEDGE_NOW = hedge
         long_hedge = hedge
@@ -2089,7 +2089,7 @@ class Gate(BaseHTTPRequestHandler):
                         POOL_UP_SEM.release()
                         skips += 1
                         continue
-                    _w = _tb_wait(2.0)
+                    _w = 0.0 if (PROXY_AUTO or _net == "v6") else _tb_wait(2.0)
                     if _w:
                         time.sleep(_w)
                     fut1 = ex.submit(_attempt, k1, key1)
