@@ -3,10 +3,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-try:
-    import gate as g
-except ImportError:
-    import nine_gate as g
+import nine_gate as g
 
 
 def body(msgs, system=True):
@@ -50,6 +47,14 @@ def main():
     assert o["content"][0]["text"] == g.SOFT_BLOCK
     assert g.SOFT_TEXT in json.loads(g._soft_openai("m", False))[
         "choices"][0]["message"]["content"]
+
+    huge = body([{"role": "user", "content": "x" * 100000},
+                 {"role": "assistant", "content": "y" * 100000},
+                 {"role": "user", "content": "cau hoi cuoi"}])
+    assert len(huge) < 3900000
+    fit = g._fit_body(huge, 50000)
+    assert len(fit) <= 50000, len(fit)
+    assert json.loads(fit)["messages"][-1]["role"] == "user"
 
     if g.v6_addrs():
         a1 = g.v6_take()
