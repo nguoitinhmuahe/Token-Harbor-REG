@@ -1877,6 +1877,10 @@ class Gate(BaseHTTPRequestHandler):
                         LOG.warn("req#%d %s doi network %s (het cooldown)",
                                  rid, label, _net)
                     else:
+                        _soon = min(net_cool_left("v6"), net_cool_left("v4"))
+                        if time.monotonic() + min(_soon, 5.0) < deadline:
+                            time.sleep(min(_soon, 5.0))
+                            continue
                         if self._direct_fallback(method, path, body, rid, label, jb, is_anth):
                             return
                         self._soft(is_anth, model, want_stream,
