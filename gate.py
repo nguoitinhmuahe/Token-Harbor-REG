@@ -628,6 +628,29 @@ def _minimal_body(b2: bytes):
     return out if len(out) < len(b2) else None
 
 
+def _fit_body(b2: bytes, limit: int = 3900000):
+    if not b2 or len(b2) <= limit:
+        return b2
+    lo, hi = 200, max(2000, len(b2))
+    best = None
+    for _ in range(20):
+        mid = (lo + hi) // 2
+        c = _cap_msgs(b2, mid)
+        if c is None or len(c) > limit:
+            lo = mid + 1
+        else:
+            best = c
+            hi = mid - 1
+    if best is None:
+        c = _shrink_body(b2, 12)
+        if c is not None and len(c) <= limit:
+            best = c
+        else:
+            c = _minimal_body(b2)
+            best = c if (c is not None and len(c) <= limit) else b2
+    return best
+
+
 def _trim_variants(b2: bytes):
     out = []
     cur = b2
@@ -1748,6 +1771,11 @@ class Gate(BaseHTTPRequestHandler):
                 b2 = json.dumps(jb2, ensure_ascii=False).encode()
             except Exception:
                 b2 = body
+        if b2 and len(b2) > 3900000 and not _has_img:
+            before = len(b2)
+            b2 = _fit_body(b2)
+            LOG.warn("req#%d %s body %d -> %d byte (fit free limit) truoc khi thu key",
+                     rid, label, before, len(b2))
         _net = net_pick()
         _net_cool = net_cool_left(_net)
         hedge = int(os.environ.get("GATE_HEDGE") or 2)
