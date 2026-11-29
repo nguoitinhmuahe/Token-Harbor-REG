@@ -155,6 +155,8 @@ def v6_on() -> bool:
 
 _V6_OK = {"at": 0.0, "ok": False}
 _V6_COOL = {}
+_V6_SRC = {}
+_V6_SRC_LOCK = threading.Lock()
 _NET_COOL = {"v4": 0.0}
 _NET_COOL_FILE = os.path.join(HERE, ".gate_netcool.json")
 
@@ -235,22 +237,26 @@ _V6_LAST = {}
 V6_TTL = float(os.environ.get("GATE_V6_TTL") or 20.0)
 
 
-def v6_take() -> str:
+def v6_take(kid: str = "") -> str:
     lst = v6_addrs()
     if not lst:
         return ""
     now = time.monotonic()
     with _V6_LOCK:
-        fresh = [a for a in lst if now - _V6_LAST.get(a, 0.0) > V6_TTL
-                 and _V6_COOL.get(a, 0.0) <= now]
-        if fresh:
-            a = fresh[int(now * 1000) % len(fresh)]
+        live = [a for a in lst if _V6_COOL.get(a, 0.0) <= now]
+        if not live:
+            return ""
+        if kid:
+            with _V6_SRC_LOCK:
+                old = _V6_SRC.get(kid)
+            fresh = [a for a in live if a != old and now - _V6_LAST.get(a, 0.0) > V6_TTL]
         else:
-            live = [a for a in lst if _V6_COOL.get(a, 0.0) <= now]
-            if not live:
-                return ""
-            a = min(live, key=lambda x: _V6_LAST.get(x, 0.0))
+            fresh = [a for a in live if now - _V6_LAST.get(a, 0.0) > V6_TTL]
+        a = fresh[int(now * 1000) % len(fresh)] if fresh else min(live, key=lambda x: _V6_LAST.get(x, 0.0))
         _V6_LAST[a] = now
+        if kid:
+            with _V6_SRC_LOCK:
+                _V6_SRC[kid] = a
         return a
 
 
@@ -1777,7 +1783,7 @@ class Gate(BaseHTTPRequestHandler):
                                 conn.close()
                         except Exception:
                             pass
-                        _TLS.v6_src = v6_take()
+                        _TLS.v6_src = v6_take(_kid)
                         conn = _conn_v6(_TLS.v6_src)
                     _px = "" if _v6 else pool_proxy()
                     if getattr(_TLS, "px", "") != _px:
@@ -1969,6 +1975,9 @@ class Gate(BaseHTTPRequestHandler):
                                 if _src:
                                     _V6_COOL[_src] = max(_V6_COOL.get(_src, 0.0),
                                                          time.monotonic() + _cool)
+                                    with _V6_SRC_LOCK:
+                                        if _V6_SRC.get(kid) == _src:
+                                            _V6_SRC.pop(kid, None)
                                 else:
                                     _NET_COOL[_net] = max(_NET_COOL.get(_net, 0.0),
                                                           time.monotonic() + _cool)
