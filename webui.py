@@ -438,13 +438,15 @@ class Usage:
 USAGE = Usage()
 
 
-import nine_pool as npool
+try:
+    import nine_pool as npool
+except Exception:
+    npool = None
 
 GATE_PORT = _int(os.environ.get("GATE_PORT"), 20130)
 GATE_URL = f"http://127.0.0.1:{GATE_PORT}"
 GATE_SCRIPT = os.path.join(HERE, "gate.py" if os.path.exists(
     os.path.join(HERE, "gate.py")) else "nine_gate.py")
-
 VPN_SCRIPT = os.path.join(HERE, "nine_vpn.py")
 QUOTA_JSON = os.path.join(HERE, ".pool_quota.json")
 VPN_TRIG = os.path.join(HERE, ".vpn_rotate_req")
@@ -872,7 +874,7 @@ class Handler(BaseHTTPRequestHandler):
                 "provider": uw.PROVIDER, "nid": nid,
                 "node": node.get("name") or uw.PROVIDER,
                 "baseUrl": d.get("baseUrl") or node.get("baseUrl") or "",
-                "model": npool.MODEL,
+                "model": getattr(npool, "MODEL", "") if npool else "",
                 "strategy": ps.get("fallbackStrategy") or "fill-first",
                 "sticky": ps.get("stickyRoundRobinLimit"),
                 "conns": len(conns), "active": sum(1 for c in conns if c.get("isActive")),
@@ -898,6 +900,8 @@ class Handler(BaseHTTPRequestHandler):
         return out
 
     def _pool_rr(self) -> dict:
+        if npool is None:
+            return {"ok": False, "msg": "pool tool not installed"}
         try:
             nid = self._node_id()
             res = npool.set_strategy(nid, "round-robin", 1)
@@ -910,6 +914,8 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": False, "msg": f"{type(e).__name__}: {e}"}
 
     def _pool_refresh(self, revive: bool = True) -> dict:
+        if npool is None:
+            return {"ok": False, "msg": "pool tool not installed"}
         try:
             nid = self._node_id()
             rows = npool.db_rows()
