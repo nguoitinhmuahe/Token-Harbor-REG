@@ -1507,6 +1507,12 @@ def retry_after(headers, body: bytes) -> float:
     return 3.0
 
 
+class _Server(ThreadingHTTPServer):
+    request_queue_size = 256
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 class Gate(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "nine-gate/1.0"
@@ -1605,6 +1611,20 @@ class Gate(BaseHTTPRequestHandler):
                 pass
             return
 
+        if method == "GET" and path.split("?")[0].rstrip("/") in (
+                "/v1", "/v1/v1", ""):
+            out = json.dumps({"ok": True, "endpoint": "/v1/chat/completions",
+                              "models": "/v1/models"}).encode()
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+            except Exception:
+                pass
+            return
+
         if path.startswith("/gate/stats"):
             out = json.dumps(self._stats_json(), ensure_ascii=False).encode()
             try:
@@ -1652,6 +1672,7 @@ class Gate(BaseHTTPRequestHandler):
 
         t0 = time.monotonic()
         jb = _body_json(body) if metered else None
+        _retry_eff = RETRY if jb is not None else 1
         model = _model_of(jb) if metered else "-"
         label = f"{method} {path}" + (f" model={model}" if metered else "")
         _an = re.sub(r"^/v1/v1(?=/|$)", "/v1", path).startswith("/v1/messages")
@@ -1716,7 +1737,7 @@ class Gate(BaseHTTPRequestHandler):
             try:
                 with urllib.request.urlopen(req, timeout=min(20.0, UP_TIMEOUT)) as r:
                     code, hdrs, payload = r.status, r.headers, r
-                    if code < 400 or attempt > RETRY:
+                    if code < 400 or attempt > _retry_eff:
                         with _lock:
                             _stats["ok" if code < 400 else "other"] += 1
                         if code < 400:
@@ -1742,7 +1763,7 @@ class Gate(BaseHTTPRequestHandler):
                     payload = e.read()
                 except Exception:
                     payload = b""
-                if code not in (429, 500, 502, 503, 504) or attempt > RETRY:
+                if code not in (429, 500, 502, 503, 504) or attempt > _retry_eff:
                     with _lock:
                         key = {429: "err429", 503: "err503"}.get(code, "other")
                         _stats[key] += 1
@@ -1758,7 +1779,7 @@ class Gate(BaseHTTPRequestHandler):
                 last_headers = hdrs
                 last_body = payload
             except Exception as e:
-                if attempt > RETRY:
+                if attempt > _retry_eff:
                     LOG.exc("req#%d %s upstream %s (attempt %d)", rid, label,
                             type(e).__name__, attempt)
                     if not self._pool_fb(method, path, body, jb, model, rid,
@@ -1788,7 +1809,7 @@ class Gate(BaseHTTPRequestHandler):
             log(f"retry {attempt}/{RETRY} sau {wait:.0f}s (upstream {last_code})")
             LOG.info("req#%d %s retry %d/%d wait=%.0fs upstream=%s | body=%s",
                      rid, label, attempt, RETRY, wait, last_code, _body_text(last_body))
-            if time.monotonic() + wait > deadline or attempt > RETRY:
+            if time.monotonic() + wait > deadline or attempt > _retry_eff:
                 with _lock:
                     key = {429: "err429", 503: "err503"}.get(last_code, "other")
                     _stats[key] += 1
@@ -2065,14 +2086,14 @@ class Gate(BaseHTTPRequestHandler):
                         if time.monotonic() + min(_soon, 5.0) < deadline:
                             time.sleep(min(_soon, 5.0))
                             continue
-                        if self._direct_fallback(method, path, body, rid, label, jb, is_anth):
+                        if self._direct_fallback(method, path, b2, rid, label, jb, is_anth):
                             return
                         self._soft(is_anth, model, want_stream,
                                    "both networks cooling",
                                    "429 rate limit: ca hai network dang cooldown. Thu lai sau.")
                         return
                 if _IP429_UNTIL > time.monotonic() and not inflight:
-                    if self._direct_fallback(method, path, body, rid, label, jb, is_anth):
+                    if self._direct_fallback(method, path, b2, rid, label, jb, is_anth):
                         return
                     self._soft(is_anth, model, want_stream, "network cooling",
                                "429 rate limit: network dang cooldown. Thu lai sau.")
@@ -2115,13 +2136,13 @@ class Gate(BaseHTTPRequestHandler):
                         if _soon:
                             if _net == "v6" and v6_available():
                                 continue
-                            if self._direct_fallback(method, path, body, rid, label, jb, is_anth):
+                            if self._direct_fallback(method, path, b2, rid, label, jb, is_anth):
                                 return
                             self._soft(is_anth, model, want_stream,
                                        "both networks cooling",
                                        "429 rate limit: ca hai network dang cooldown. Thu lai sau.")
                             return
-                    if self._direct_fallback(method, path, body, rid, label, jb, is_anth):
+                    if self._direct_fallback(method, path, b2, rid, label, jb, is_anth):
                         return
                     if waits % 8 == 0:
                         ask_rotate(45)
@@ -2215,7 +2236,7 @@ class Gate(BaseHTTPRequestHandler):
                                 if _net == "v6" and v6_available():
                                     continue
                                 _other = "v4" if _net == "v6" else "v6"
-                                if self._direct_fallback(method, path, body, rid, label, jb, is_anth):
+                                if self._direct_fallback(method, path, b2, rid, label, jb, is_anth):
                                     return
                                 if _other == "v6" and v6_available():
                                     _net = _other
@@ -2423,10 +2444,10 @@ class Gate(BaseHTTPRequestHandler):
             return
         with _lock:
             _stats["other"] += 1
-        if len(body or b"") > 3900000:
+        if len(b2 or b"") > 3900000:
             self._soft(is_anth, model, want_stream, "context too large", SOFT_CONTEXT)
             return
-        if self._direct_fallback(method, path, body, rid, label, jb, is_anth):
+        if self._direct_fallback(method, path, b2, rid, label, jb, is_anth):
             return
         LOG.warn("req#%d %s pool het %d luot thu -> 200 rong (nuot loi)",
                  rid, label, POOL_TRIES)
@@ -2787,7 +2808,7 @@ def main() -> int:
                         rpm_max=RPM_MAX, burst=BURST, retry=RETRY, maxwait=MAXWAIT,
                         maxhold=MAXHOLD, vpn=VPN, dump=DUMP_N, level=os.environ.get("REG_LOG_LEVEL") or "info")
     reglog.install_excepthook(LOG)
-    srv = ThreadingHTTPServer((HOST, PORT), Gate)
+    srv = _Server((HOST, PORT), Gate)
     srv.daemon_threads = True
     eff = cur_rpm(time.time())
     log(f"[ok] nine-gate {HOST}:{PORT} -> {UP} | {RPM:.0f} req/phut"

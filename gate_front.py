@@ -90,6 +90,12 @@ def health_loop() -> None:
         time.sleep(HEALTH_S)
 
 
+class _Server(ThreadingHTTPServer):
+    request_queue_size = 256
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 class Front(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "gate-front/1.0"
@@ -479,7 +485,7 @@ def main() -> int:
     log(f"front {HOST}:{PORT} -> backends "
         + ", ".join(f"{n}:{p}" for n, p in zip(NAMES, PORTS)))
     threading.Thread(target=health_loop, daemon=True).start()
-    srv = ThreadingHTTPServer((HOST, PORT), Front)
+    srv = _Server((HOST, PORT), Front)
     srv.daemon_threads = True
     try:
         srv.serve_forever()
