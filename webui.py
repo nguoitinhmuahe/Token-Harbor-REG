@@ -455,6 +455,43 @@ VPN_STATE = os.path.join(HERE, ".vpn_state.json")
 VPN_STOP = os.path.join(HERE, ".vpn_stop")
 
 
+V6_FILE = os.path.join(HERE, ".v6_addrs")
+
+
+def _v6_conf() -> dict:
+    n = 0
+    try:
+        with open(V6_FILE, "r", encoding="utf-8") as f:
+            n = sum(1 for l in f if l.strip())
+    except OSError:
+        pass
+    return {"addrs": n, "enabled": n > 0,
+            "script": os.path.join(HERE, "v6_up.ps1"),
+            "hint": "chay v6_up.ps1 (admin) de them 128 dia chi IPv6" if n == 0 else ""}
+
+
+def _v6_up() -> dict:
+    import ctypes
+    ps = os.path.join(HERE, "v6_up.ps1")
+    if not os.path.exists(ps):
+        return {"ok": False, "msg": "khong thay v6_up.ps1"}
+    try:
+        rc = ctypes.windll.shell32.ShellExecuteW(
+            None, "runas", "powershell.exe",
+            '-NoProfile -ExecutionPolicy Bypass -File "%s"' % ps, None, 1)
+    except Exception as e:
+        return {"ok": False, "msg": "%s: %s" % (type(e).__name__, str(e)[:80])}
+    if rc <= 32:
+        return {"ok": False, "msg": "UAC bi tu choi (rc=%d)" % rc}
+    for _ in range(30):
+        time.sleep(1)
+        if _v6_conf()["addrs"]:
+            break
+    c = _v6_conf()
+    return {"ok": c["enabled"], "msg": "da them %d dia chi" % c["addrs"] if c["enabled"]
+            else "chua thay dia chi (kiem tra UAC / quyen admin)", **c}
+
+
 def read_json(path: str, default=None):
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -712,6 +749,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(RUNNER.tail(since))
             if p == "/api/keys":
                 return self._json(self._keys())
+            if p == "/api/v6":
+                return self._json(_v6_conf())
             if p == "/api/providers":
                 return self._json(self._providers())
             if p == "/api/usage":
@@ -744,6 +783,8 @@ class Handler(BaseHTTPRequestHandler):
         p = u.path
         b = self._body()
         try:
+            if p == "/api/v6/up":
+                return self._json(_v6_up())
             if p == "/api/gate/start":
                 rpm = b.get("rpm")
                 if rpm is not None:

@@ -506,6 +506,15 @@ tr.new td{animation:rowin .9s ease-out}
           </div>
           <div class="hint" style="margin-top:12px">rotator only changes on demand (gateway hit 429). turn off auto-rotate to keep the same IP.</div>
         </div>
+        <div class="card">
+          <h3>IPv6 rotate</h3>
+          <div class="kv"><span class="k">địa chỉ IPv6</span><span class="v" id="v6-n">—</span></div>
+          <div class="flex" style="margin-top:12px">
+            <button class="btn sm acc" id="v6-up">Bật IPv6 (cần UAC)</button>
+          </div>
+          <div class="hint" id="v6-msg" style="margin-top:10px"></div>
+        </div>
+      </div>
       <div class="card">
         <h3>gateway stats</h3>
         <div class="grid g4">
@@ -1025,6 +1034,20 @@ $('#rt-stop').onclick=async()=>{ const d=busy($('#rt-stop'),'stopping'); if(!d)r
   try{ const r=await api('/api/vpn/stop',{}); toast(r.ok?'✓ '+r.msg:'error: '+r.msg,!r.ok); }
   catch(e){ toast(e.message,true); } finally{ d(); tickOv(); } };
 
+
+// ---- IPv6 rotate ----
+async function loadV6(){
+  try{ const d=await api('/api/v6');
+    $('#v6-n').textContent=(d.addrs||0)+' địa chỉ';
+    $('#v6-msg').textContent=(d.enabled?'đang bật · ':'')+(d.hint||'gateway tự xoay từng địa chỉ khi 429');
+  }catch(e){}
+}
+const _v6b=$('#v6-up');
+if(_v6b) _v6b.onclick=async()=>{ const d=busy(_v6b,'đang chạy (UAC)'); if(!d)return;
+  try{ const r=await api('/api/v6/up',{}); $('#v6-msg').textContent=r.msg||'';
+    toast(r.ok?'✓ '+(r.msg||''):'lỗi: '+(r.msg||''),!r.ok); loadV6(); }
+  catch(e){ $('#v6-msg').textContent='error: '+e.message; } finally{ d(); } };
+if($('#v6-n')) loadV6();
 
 tick(); setInterval(tick,2000);
 tickOv(); setInterval(tickOv,3000);
