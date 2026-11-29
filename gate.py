@@ -1691,6 +1691,11 @@ class Gate(BaseHTTPRequestHandler):
                 self._stream(r.status, r.headers, r)
                 LOG.info("req#%d %s -> direct fallback %d", rid, label, r.status)
                 return True
+        except urllib.error.HTTPError as e:
+            detail = e.read(500).decode("utf-8", "replace")
+            LOG.warn("req#%d %s direct fallback HTTP %d | %s", rid, label,
+                     e.code, detail[:180])
+            return False
         except Exception as e:
             LOG.warn("req#%d %s direct fallback %s", rid, label,
                      type(e).__name__)
@@ -1865,12 +1870,14 @@ class Gate(BaseHTTPRequestHandler):
                         if self._direct_fallback(method, path, body, rid, label, jb, is_anth):
                             return
                         self._soft(is_anth, model, want_stream,
-                                   "both networks cooling")
+                                   "both networks cooling",
+                                   "429 rate limit: ca hai network dang cooldown. Thu lai sau.")
                         return
                 if _IP429_UNTIL > time.monotonic() and not inflight:
                     if self._direct_fallback(method, path, body, rid, label, jb, is_anth):
                         return
-                    self._soft(is_anth, model, want_stream, "network cooling")
+                    self._soft(is_anth, model, want_stream, "network cooling",
+                               "429 rate limit: network dang cooldown. Thu lai sau.")
                     return
                 while len(inflight) < local_hedge and tries < max_tries:
                     got = POOL_UP_SEM.acquire(timeout=0.2 if inflight else 5.0)
@@ -2192,7 +2199,8 @@ class Gate(BaseHTTPRequestHandler):
             return
         LOG.warn("req#%d %s pool het %d luot thu -> 200 rong (nuot loi)",
                  rid, label, POOL_TRIES)
-        self._soft(is_anth, model, want_stream, "pool exhausted")
+        self._soft(is_anth, model, want_stream, "pool exhausted",
+                   "429 rate limit: het key tam thoi. Thu lai sau.")
 
     def _stream_anthropic(self, code, headers, r, model, sstream: bool = False):
         ct = str(headers.get("Content-Type") or "").lower()
