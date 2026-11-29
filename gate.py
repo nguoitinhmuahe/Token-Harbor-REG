@@ -112,6 +112,14 @@ PROXY_AUTO = (os.environ.get("GATE_POOL_PROXY_AUTO") or "0").strip() == "1"
 _PROXY_CACHE = {"raw": "", "at": 0.0}
 
 
+def _clean_proxy(px: str) -> str:
+    px = (px or "").strip()
+    while px.endswith(":"):
+        px = px[:-1]
+    host, _, port = px.partition(":")
+    return f"{host}:{port}" if host and port.isdigit() else ""
+
+
 def pool_proxy() -> str:
     env = _clean_proxy(os.environ.get("GATE_POOL_PROXY") or "")
     if env:
