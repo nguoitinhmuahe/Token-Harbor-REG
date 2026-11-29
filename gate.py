@@ -191,9 +191,14 @@ def _net_cool_save() -> None:
         pass
 
 
+def v6_available() -> bool:
+    now = time.monotonic()
+    return v6_on() and any(_V6_COOL.get(a, 0.0) <= now for a in v6_addrs())
+
+
 def net_pick() -> str:
     now = time.monotonic()
-    if v6_on() and _NET_COOL.get("v6", 0.0) <= now:
+    if v6_available():
         return "v6"
     if _NET_COOL.get("v4", 0.0) <= now:
         return "v4"
@@ -1789,12 +1794,14 @@ class Gate(BaseHTTPRequestHandler):
             for _t in range(2):
                 try:
                     if _v6:
+                        _TLS.v6_src = v6_take(_kid)
+                        if not _TLS.v6_src:
+                            raise OSError("no IPv6 source available")
                         try:
                             if conn is not None:
                                 conn.close()
                         except Exception:
                             pass
-                        _TLS.v6_src = v6_take(_kid)
                         conn = _conn_v6(_TLS.v6_src)
                     _px = "" if _v6 else pool_proxy()
                     if getattr(_TLS, "px", "") != _px:
@@ -1997,7 +2004,7 @@ class Gate(BaseHTTPRequestHandler):
                                                           time.monotonic() + _cool)
                                 _net_cool_save()
                                 _IP429_UNTIL = max(_IP429_UNTIL,
-                                                   time.monotonic() + 5.0)
+                                                   time.monotonic() + 0.1)
                                 tries = max(0, tries - 1)
                                 ask_rotate(45)
                                 if PROXY_AUTO:
@@ -2007,9 +2014,14 @@ class Gate(BaseHTTPRequestHandler):
                                 LOG.warn("req#%d %s key=%s 429 THEO IP/net=%s "
                                          "(khong park key) -> cool %.0fs (Retry-After)",
                                          rid, label, kid, _net, _cool)
+                                if _net == "v6" and v6_available():
+                                    continue
                                 _other = "v4" if _net == "v6" else "v6"
                                 if self._direct_fallback(method, path, body, rid, label, jb, is_anth):
                                     return
+                                if _other == "v6" and v6_available():
+                                    _net = _other
+                                    continue
                                 if net_cool_left(_other) <= 0:
                                     _net = _other
                                     LOG.warn("req#%d %s doi network %s",
