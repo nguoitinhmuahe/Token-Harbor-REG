@@ -48,7 +48,7 @@ def main() -> int:
             continue
         start(["nine_gate.py"], {
             "GATE_PORT": port, "GATE_KEYPOOL": "1", "GATE_POOL_PREFIX": "a",
-            "GATE_POOL_UP": "https://tokenharbor.ai", "GATE_POOL_V6": "0",
+            "GATE_POOL_UP": "https://tokenharbor.ai",
             "GATE_VPN": "1", "GATE_LOG": os.path.join("logs", f"gate_{port}.log")})
         started.append(port)
 
