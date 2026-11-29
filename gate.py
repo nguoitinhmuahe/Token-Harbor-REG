@@ -154,7 +154,8 @@ def v6_on() -> bool:
 
 
 _V6_OK = {"at": 0.0, "ok": False}
-_NET_COOL = {"v6": 0.0, "v4": 0.0}
+_V6_COOL = {}
+_NET_COOL = {"v4": 0.0}
 _NET_COOL_FILE = os.path.join(HERE, ".gate_netcool.json")
 
 
@@ -164,10 +165,13 @@ def _net_cool_load() -> None:
             d = json.load(f)
         now = time.time()
         for k, v in (d or {}).items():
+            left = float(v) - now
+            if left <= 0:
+                continue
             if k in _NET_COOL:
-                left = float(v) - now
-                if left > 0:
-                    _NET_COOL[k] = time.monotonic() + left
+                _NET_COOL[k] = time.monotonic() + left
+            elif k.startswith("v6:"):
+                _V6_COOL[k[3:]] = time.monotonic() + left
     except Exception:
         pass
 
@@ -177,6 +181,8 @@ def _net_cool_save() -> None:
         now = time.time()
         d = {k: now + max(0.0, v - time.monotonic())
              for k, v in _NET_COOL.items() if v > time.monotonic()}
+        d.update({"v6:" + k: now + max(0.0, v - time.monotonic())
+                  for k, v in _V6_COOL.items() if v > time.monotonic()})
         with open(_NET_COOL_FILE, "w", encoding="utf-8") as f:
             json.dump(d, f)
     except Exception:
@@ -235,11 +241,15 @@ def v6_take() -> str:
         return ""
     now = time.monotonic()
     with _V6_LOCK:
-        fresh = [a for a in lst if now - _V6_LAST.get(a, 0.0) > V6_TTL]
+        fresh = [a for a in lst if now - _V6_LAST.get(a, 0.0) > V6_TTL
+                 and _V6_COOL.get(a, 0.0) <= now]
         if fresh:
             a = fresh[int(now * 1000) % len(fresh)]
         else:
-            a = min(lst, key=lambda x: _V6_LAST.get(x, 0.0))
+            live = [a for a in lst if _V6_COOL.get(a, 0.0) <= now]
+            if not live:
+                return ""
+            a = min(live, key=lambda x: _V6_LAST.get(x, 0.0))
         _V6_LAST[a] = now
         return a
 
@@ -1767,7 +1777,8 @@ class Gate(BaseHTTPRequestHandler):
                                 conn.close()
                         except Exception:
                             pass
-                        conn = _conn_v6(v6_take())
+                        _TLS.v6_src = v6_take()
+                        conn = _conn_v6(_TLS.v6_src)
                     _px = "" if _v6 else pool_proxy()
                     if getattr(_TLS, "px", "") != _px:
                         try:
@@ -1954,8 +1965,13 @@ class Gate(BaseHTTPRequestHandler):
                                 _stats["pool_429"] = _stats.get("pool_429", 0) + 1
                             if _ip429:
                                 _cool = max(15.0, min(float(wait or 0) + 2.0, 180.0))
-                                _NET_COOL[_net] = max(_NET_COOL.get(_net, 0.0),
-                                                      time.monotonic() + _cool)
+                                _src = getattr(_TLS, "v6_src", "") if _net == "v6" else ""
+                                if _src:
+                                    _V6_COOL[_src] = max(_V6_COOL.get(_src, 0.0),
+                                                         time.monotonic() + _cool)
+                                else:
+                                    _NET_COOL[_net] = max(_NET_COOL.get(_net, 0.0),
+                                                          time.monotonic() + _cool)
                                 _net_cool_save()
                                 _IP429_UNTIL = max(_IP429_UNTIL,
                                                    time.monotonic() + 5.0)
