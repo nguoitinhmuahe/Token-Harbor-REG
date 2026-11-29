@@ -2360,6 +2360,10 @@ class Gate(BaseHTTPRequestHandler):
         mid = "msg_" + os.urandom(8).hex()
         st = {"idx": 0, "kind": None, "tool_i": None, "started": False,
               "stop": "end_turn", "in_tok": 0, "out_tok": 0}
+        _lrid = getattr(self, "_rid", 0)
+        if _lrid:
+            _live_begin(_lrid, getattr(self, "_model", model),
+                        (getattr(self, "_sess", None) or {}).get("key", ""))
 
         def ev(name, obj):
             self.wfile.write(("event: %s\ndata: %s\n\n"
@@ -2405,6 +2409,8 @@ class Gate(BaseHTTPRequestHandler):
                         st["stop"] = _STOP_MAP.get(chc["finish_reason"], "end_turn")
                     txt = d.get("content")
                     if txt:
+                        if _lrid:
+                            _live_chars(_lrid, len(txt))
                         if st["kind"] != "text":
                             stop_block()
                             ev("content_block_start", {"type": "content_block_start",
@@ -2444,6 +2450,8 @@ class Gate(BaseHTTPRequestHandler):
             ev("message_stop", {"type": "message_stop"})
         except Exception as e:
             LOG.warn("anthropic stream cut: %s", type(e).__name__)
+        if _lrid:
+            _live_end(_lrid, st["out_tok"])
 
     def _soft(self, is_anth: bool, model: str, stream: bool,
               why: str = "", text: str = "") -> None:

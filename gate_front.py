@@ -405,6 +405,30 @@ class Front(BaseHTTPRequestHandler):
             log(f"switch {NAMES[old]} -> {want} (requested)")
             return self._json(200, {"ok": True, "active": want})
 
+        if path.startswith("/gate/live"):
+            rows = []
+            busy = 0
+            out = 0.0
+            ts = 0.0
+            nb = 0
+            for port in PORTS:
+                try:
+                    with urllib.request.urlopen(
+                            f"http://127.0.0.1:{port}/gate/live", timeout=2.0) as r:
+                        d = json.loads(r.read().decode("utf-8", "replace"))
+                except Exception:
+                    continue
+                rows.extend(d.get("rows") or [])
+                busy += int(d.get("busy") or 0)
+                out += float(d.get("out_tok") or 0)
+                if d.get("busy"):
+                    ts += float(d.get("tok_s") or 0)
+                    nb += 1
+            rows.sort(key=lambda r: r.get("at") or 0, reverse=True)
+            return self._json(200, {"count": len(rows), "busy": busy,
+                                    "tok_s": round(ts / nb, 2) if nb else 0.0,
+                                    "out_tok": round(out, 0), "rows": rows[:40]})
+
         if path.startswith("/gate/stats"):
             order = self._order()
             for i in order:
