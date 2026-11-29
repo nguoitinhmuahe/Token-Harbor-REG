@@ -447,7 +447,8 @@ GATE_PORT = _int(os.environ.get("GATE_PORT"), 20130)
 GATE_URL = f"http://127.0.0.1:{GATE_PORT}"
 GATE_SCRIPT = os.path.join(HERE, "gate.py" if os.path.exists(
     os.path.join(HERE, "gate.py")) else "nine_gate.py")
-VPN_SCRIPT = os.path.join(HERE, "nine_vpn.py")
+VPN_SCRIPT = os.path.join(HERE, "nine_vpn.py" if os.path.exists(
+    os.path.join(HERE, "nine_vpn.py")) else "rotator.py")
 QUOTA_JSON = os.path.join(HERE, ".pool_quota.json")
 VPN_TRIG = os.path.join(HERE, ".vpn_rotate_req")
 VPN_STATE = os.path.join(HERE, ".vpn_state.json")
@@ -606,7 +607,8 @@ class Gate:
             try:
                 f = _open_log("vpn_rotate.log")
                 self.rot = subprocess.Popen(
-                    [sys.executable, "-u", "nine_vpn.py"], cwd=HERE, env=env,
+                    [sys.executable, "-u", os.path.basename(VPN_SCRIPT)],
+                    cwd=HERE, env=env,
                     stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                     creationflags=0x00000200 if os.name == "nt" else 0)
             except Exception as e:

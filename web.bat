@@ -46,7 +46,7 @@ if not errorlevel 1 (
   exit /b 0
 )
 
-powershell -NoProfile -Command "$t=(Get-Date).AddSeconds(-10); Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -lt $t -and (($_.Name -eq 'cmd.exe' -and $_.CommandLine -match 'web\.bat') -or ($_.Name -eq 'python.exe' -and $_.CommandLine -match 'webui\.py|nine_vpn\.py|foxserve\.py')) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
+powershell -NoProfile -Command "$t=(Get-Date).AddSeconds(-10); Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -lt $t -and (($_.Name -eq 'cmd.exe' -and $_.CommandLine -match 'web\.bat') -or ($_.Name -eq 'python.exe' -and $_.CommandLine -match 'webui\.py|nine_vpn\.py|rotator\.py|foxserve\.py')) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
 
 powershell -NoProfile -Command "Get-NetTCPConnection -State Listen -LocalPort %WEBUI_PORT% -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }" >nul 2>&1
 
