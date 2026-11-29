@@ -739,6 +739,29 @@ POOL_TIMEOUT = min(45.0, float(os.environ.get("GATE_POOL_TIMEOUT") or 45))
 POOL_DEAD_PARK = float(os.environ.get("GATE_POOL_DEAD_PARK") or 900)
 POOL_ACCOUNT_PARK = float(os.environ.get("GATE_POOL_ACCOUNT_PARK") or 3600)
 POOL_FALLBACK = (os.environ.get("GATE_POOL_FALLBACK") or "deepseek-v4.1-flash:free").strip()
+POOL_MODELS = tuple(x.strip() for x in (
+    os.environ.get("GATE_POOL_MODELS")
+    or "deepseek-v4.1-flash:free,deepseek-v4-flash:free").split(",") if x.strip())
+
+
+def _pool_model_name(model: str) -> str:
+    m = model or ""
+    if "/" in m:
+        m = m.split("/", 1)[1]
+    return re.sub(r"\[[^\]]*\]\s*$", "", m).strip()
+
+
+def _is_pool_model(model: str) -> bool:
+    if not model:
+        return False
+    if model.startswith(POOL_PREFIX + "/"):
+        return True
+    name = _pool_model_name(model)
+    for pm in POOL_MODELS:
+        base = pm.split(":")[0]
+        if name == pm or name == base or name.startswith(base):
+            return True
+    return False
 POOL_WAIT = float(os.environ.get("GATE_POOL_WAIT") or 6)
 POOL_MAXWAIT = float(os.environ.get("GATE_POOL_MAXWAIT") or 300)
 POOL_REST_MAX = float(os.environ.get("GATE_POOL_REST_MAX") or 45)
@@ -1596,8 +1619,7 @@ class Gate(BaseHTTPRequestHandler):
         path = self.path
         if method == "GET" and path.split("?")[0].rstrip("/") in (
                 "/v1/models", "/models"):
-            ids = [f"{POOL_PREFIX}/deepseek-v4.1-flash:free",
-                   f"{POOL_PREFIX}/deepseek-v4-flash:free"]
+            ids = [f"{POOL_PREFIX}/{m}" for m in POOL_MODELS] + list(POOL_MODELS)
             out = json.dumps({"object": "list", "data": [
                 {"id": i, "object": "model", "owned_by": "tokenharbor"}
                 for i in ids]}).encode()
@@ -1694,7 +1716,7 @@ class Gate(BaseHTTPRequestHandler):
         dump(">> REQUEST", f"#{rid} {label}", self.headers, body)
         probe_request(self.headers, f"{method} {path}", body)
 
-        if POOL is not None and metered and model.startswith(POOL_PREFIX + "/"):
+        if POOL is not None and metered and _is_pool_model(model):
             _up = re.sub(r"^/v1/v1(?=/|$)", "/v1", path)
             _anth = _anth_to_openai(jb) if _up.startswith("/v1/messages") else None
             if "/chat/completions" in _up or _anth is not None:
@@ -1913,7 +1935,7 @@ class Gate(BaseHTTPRequestHandler):
             try:
                 anth = dict(anth)
                 anth["model"] = re.sub(r"\[[^\]]*\]\s*$", "",
-                                       model.split("/", 1)[1]).strip()
+                                       _pool_model_name(model)).strip()
                 b2 = json.dumps(anth, ensure_ascii=False).encode()
             except Exception:
                 anth = None
@@ -1924,7 +1946,7 @@ class Gate(BaseHTTPRequestHandler):
         if jb is not None and anth is None:
             try:
                 jb2 = _sanitize_openai(dict(jb))
-                _m = model.split("/", 1)[1]
+                _m = _pool_model_name(model)
                 _m = re.sub(r"\[[^\]]*\]\s*$", "", _m).strip()
                 jb2["model"] = _m
                 b2 = json.dumps(jb2, ensure_ascii=False).encode()
