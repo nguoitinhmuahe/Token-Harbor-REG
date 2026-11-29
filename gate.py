@@ -329,6 +329,62 @@ def ask_proxy_rotate(min_gap: float = 60.0) -> None:
     threading.Thread(target=_work, daemon=True).start()
 
 
+def _sanitize_openai(o):
+    msgs = o.get("messages")
+    if not isinstance(msgs, list):
+        return o
+    out = []
+    open_ids = set()
+    for m in msgs:
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role")
+        if role == "tool":
+            tid = m.get("tool_call_id")
+            if not tid or tid not in open_ids:
+                continue
+            open_ids.discard(tid)
+            out.append(m)
+            continue
+        if role == "assistant" and m.get("tool_calls"):
+            good = []
+            for tc in m["tool_calls"]:
+                fn = (tc or {}).get("function") or {}
+                name = (fn.get("name") or "").strip()
+                args = fn.get("arguments")
+                if not name or isinstance(args, dict):
+                    if isinstance(args, dict):
+                        fn = dict(fn)
+                        fn["arguments"] = json.dumps(args, ensure_ascii=False)
+                        tc = dict(tc)
+                        tc["function"] = fn
+                    if not name:
+                        continue
+                if not isinstance(tc.get("id"), str) or not tc.get("id"):
+                    tc = dict(tc)
+                    tc["id"] = "call_" + os.urandom(6).hex()
+                tc = dict(tc)
+                tc["type"] = tc.get("type") or "function"
+                good.append(tc)
+                open_ids.add(tc["id"])
+            m = dict(m)
+            if good:
+                m["tool_calls"] = good
+                if m.get("content") is None and not m.get("tool_calls"):
+                    pass
+            else:
+                m.pop("tool_calls", None)
+                if not m.get("content"):
+                    m["content"] = ""
+            out.append(m)
+            continue
+        out.append(m)
+    if len(out) != len(msgs):
+        o = dict(o)
+        o["messages"] = out
+    return o
+
+
 def _anth_to_openai(jb):
     if not isinstance(jb, dict):
         return None
@@ -352,6 +408,7 @@ def _anth_to_openai(jb):
                       if isinstance(b, dict) and b.get("type") == "text")
         if txt:
             msgs.append({"role": "system", "content": txt})
+    _seen_ids = set()
     for m in jb.get("messages") or []:
         if not isinstance(m, dict):
             continue
@@ -375,15 +432,25 @@ def _anth_to_openai(jb):
                         "data:%s;base64,%s" % (src.get("media_type", "image/png"),
                                                src.get("data", ""))}})
             elif t == "tool_use":
-                tools.append({"id": b.get("id"), "type": "function",
-                              "function": {"name": b.get("name"),
-                                           "arguments": json.dumps(b.get("input") or {},
-                                                                   ensure_ascii=False)}})
+                _tid = b.get("id") or ("call_" + os.urandom(6).hex())
+                _name = (b.get("name") or "").strip()
+                if not _name:
+                    continue
+                _inp = b.get("input")
+                if not isinstance(_inp, dict):
+                    _inp = {}
+                tools.append({"id": _tid, "type": "function",
+                              "function": {"name": _name,
+                                           "arguments": json.dumps(_inp, ensure_ascii=False)}})
+                _seen_ids.add(_tid)
             elif t == "tool_result":
+                _rid2 = b.get("tool_use_id")
+                if _rid2 not in _seen_ids:
+                    continue
                 cc = b.get("content")
                 if isinstance(cc, list):
                     cc = "".join(x.get("text", "") for x in cc if isinstance(x, dict))
-                msgs.append({"role": "tool", "tool_call_id": b.get("tool_use_id"),
+                msgs.append({"role": "tool", "tool_call_id": _rid2,
                              "content": cc if isinstance(cc, str) else json.dumps(cc)})
         if role == "assistant" and (tools or texts):
             mm = {"role": "assistant", "content": "".join(texts) or None}
@@ -1766,10 +1833,18 @@ class Gate(BaseHTTPRequestHandler):
         up_path = "/v1/chat/completions" if an else re.sub(r"^/v1/v1(?=/|$)", "/v1", path)
         payload = body
         if an:
-            payload = _anth_to_openai(jb)
+            payload = _sanitize_openai(_anth_to_openai(jb) or {})
             payload["model"] = re.sub(r"\[[^\]]*\]\s*$", "",
                                        str(payload.get("model") or "").split("/", 1)[-1]).strip()
             payload = json.dumps(payload, ensure_ascii=False).encode()
+        elif body:
+            try:
+                _o = json.loads(body)
+                if isinstance(_o, dict) and _o.get("messages"):
+                    payload = json.dumps(_sanitize_openai(_o),
+                                         ensure_ascii=False).encode()
+            except Exception:
+                payload = body
         req = urllib.request.Request(UP + up_path,
                                      data=payload if payload else None,
                                      method=method)
@@ -1836,13 +1911,19 @@ class Gate(BaseHTTPRequestHandler):
                                    or b'image/png' in body or b'image/jpeg' in body)
         if jb is not None and anth is None:
             try:
-                jb2 = dict(jb)
+                jb2 = _sanitize_openai(dict(jb))
                 _m = model.split("/", 1)[1]
                 _m = re.sub(r"\[[^\]]*\]\s*$", "", _m).strip()
                 jb2["model"] = _m
                 b2 = json.dumps(jb2, ensure_ascii=False).encode()
             except Exception:
                 b2 = body
+        if anth is not None:
+            try:
+                anth = _sanitize_openai(dict(anth))
+                b2 = json.dumps(anth, ensure_ascii=False).encode()
+            except Exception:
+                pass
         if b2 and len(b2) > 3900000 and not _has_img:
             before = len(b2)
             b2 = _fit_body(b2)

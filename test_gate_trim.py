@@ -56,6 +56,19 @@ def main():
     assert len(fit) <= 50000, len(fit)
     assert json.loads(fit)["messages"][-1]["role"] == "user"
 
+    o = g._sanitize_openai({"messages": [
+        {"role": "assistant", "tool_calls": [
+            {"id": "", "type": "function", "function": {"name": ""}},
+            {"id": "c1", "type": "function", "function": {"name": "read"}},
+        ]},
+        {"role": "tool", "tool_call_id": "ghost", "content": "x"},
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+        {"role": "user", "content": "hi"},
+    ]})
+    m = o["messages"]
+    assert m[0]["tool_calls"] and m[0]["tool_calls"][0]["function"]["name"] == "read"
+    assert all(x.get("tool_call_id") == "c1" for x in m if x["role"] == "tool")
+
     if g.v6_addrs():
         a1 = g.v6_take()
         a2 = g.v6_take()
