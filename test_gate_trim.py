@@ -52,6 +52,10 @@ def main():
         assert g._clean_proxy("1.2.3.4:8080::") == "1.2.3.4:8080"
         assert g._clean_proxy("bad") == ""
     assert isinstance(g.pool_proxy(), str)
+    src = open(g.__file__, encoding="utf-8").read()
+    seg = src[src.find("def _pool_proxy("):src.find("def _stream_anthropic(")]
+    assert "_direct_fallback(method, path, b2," in seg, "fallback phai dung body da cat (b2)"
+    assert 'len(body or b"") > 3900000' not in seg, "size check phai dung b2"
     big = [{"role": "user", "content": "x" * 50000},
            {"role": "assistant", "content": "y" * 50000,
             "tool_calls": [{"id": "1", "type": "function",
