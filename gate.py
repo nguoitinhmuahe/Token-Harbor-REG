@@ -624,12 +624,14 @@ def _minimal_body(b2: bytes):
 def _trim_variants(b2: bytes):
     out = []
     cur = b2
-    for cap in (40000, 15000, 6000, 2000, 800):
+    for cap in (6000, 2000, 800):
         c = _cap_msgs(cur, cap)
         if c is not None and len(c) < len(cur):
             out.append(("content cap=%d" % cap, c))
             cur = c
-    for keep in (40, 24, 12, 6, 3, 1):
+            if len(cur) <= 4000000:
+                break
+    for keep in (12, 6, 3, 1):
         c = _shrink_body(cur, keep)
         if c is not None and len(c) < len(cur):
             out.append(("history keep=%d" % keep, c))
