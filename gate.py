@@ -1913,7 +1913,8 @@ class Gate(BaseHTTPRequestHandler):
                             if self._direct_fallback(method, path, body, rid, label, jb, is_anth):
                                 return
                             self._soft(is_anth, model, want_stream,
-                                       "both networks cooling")
+                                       "both networks cooling",
+                                       "429 rate limit: ca hai network dang cooldown. Thu lai sau.")
                             return
                     if self._direct_fallback(method, path, body, rid, label, jb, is_anth):
                         return
@@ -2319,6 +2320,12 @@ class Gate(BaseHTTPRequestHandler):
 
     def _soft(self, is_anth: bool, model: str, stream: bool,
               why: str = "", text: str = "") -> None:
+        text = text or {
+            "both networks cooling": "429 rate limit: ca hai network dang cooldown. Thu lai sau.",
+            "network cooling": "429 rate limit: network dang cooldown. Thu lai sau.",
+            "pool exhausted": "429 rate limit: het key tam thoi. Thu lai sau.",
+            "context too large": SOFT_CONTEXT,
+        }.get(why, SOFT_TEXT)
         try:
             body = (_soft_anthropic(model, stream, text) if is_anth
                     else _soft_openai(model, stream, text))
