@@ -193,11 +193,11 @@ def _net_cool_save() -> None:
 
 def net_pick() -> str:
     now = time.monotonic()
-    if v6_on() and _NET_COOL["v6"] <= now:
+    if v6_on() and _NET_COOL.get("v6", 0.0) <= now:
         return "v6"
     if _NET_COOL["v4"] <= now:
         return "v4"
-    return "v6" if _NET_COOL["v6"] <= _NET_COOL["v4"] else "v4"
+    return "v6" if _NET_COOL.get("v6", 0.0) <= _NET_COOL.get("v4", 0.0) else "v4"
 
 
 def net_cool_left(net: str) -> float:
