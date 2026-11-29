@@ -742,6 +742,8 @@ POOL_FALLBACK = (os.environ.get("GATE_POOL_FALLBACK") or "deepseek-v4.1-flash:fr
 POOL_MODELS = tuple(x.strip() for x in (
     os.environ.get("GATE_POOL_MODELS")
     or "deepseek-v4.1-flash:free,deepseek-v4-flash:free").split(",") if x.strip())
+UP_MODELS = tuple(x.strip().lower() for x in
+                  (os.environ.get("GATE_UP_MODELS") or "").split(",") if x.strip())
 
 
 def _pool_model_name(model: str) -> str:
@@ -1723,6 +1725,16 @@ class Gate(BaseHTTPRequestHandler):
                 self._pool_proxy(method, path, body, jb, model, rid, label, t0,
                                  anth=_anth)
                 return
+
+        if UP_MODELS and metered and jb is not None:
+            _nm = _pool_model_name(model).lower()
+            if not any(model.lower().startswith(x) or _nm.startswith(x)
+                       for x in UP_MODELS):
+                out = json.dumps({"error": {
+                    "message": "model khong duoc bat tren gateway nay: %s" % model,
+                    "type": "invalid_request_error",
+                    "code": "model_not_enabled"}}).encode()
+                return self._reply(404, {"Content-Type": "application/json"}, out)
 
         while True:
             attempt += 1
