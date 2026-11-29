@@ -195,7 +195,7 @@ def net_pick() -> str:
     now = time.monotonic()
     if v6_on() and _NET_COOL.get("v6", 0.0) <= now:
         return "v6"
-    if _NET_COOL["v4"] <= now:
+    if _NET_COOL.get("v4", 0.0) <= now:
         return "v4"
     return "v6" if _NET_COOL.get("v6", 0.0) <= _NET_COOL.get("v4", 0.0) else "v4"
 
@@ -1433,7 +1433,8 @@ class Gate(BaseHTTPRequestHandler):
             _stream = b'"stream":true' in (b"" if not hasattr(self, "_body_cache")
                                            else self._body_cache).replace(b" ", b"")
             try:
-                self._soft(_anth, "-", _stream, "internal %s" % type(e).__name__)
+                msg = "Gateway internal error: %s. Thu lai." % type(e).__name__
+                self._soft(_anth, "-", _stream, "internal %s" % type(e).__name__, msg)
             except Exception:
                 pass
 
