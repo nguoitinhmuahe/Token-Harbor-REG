@@ -1176,6 +1176,7 @@ def _sess_finish(sess, code: int, in_tok: int, out_tok: int,
         e["out"] += out_tok
         e["cache_r"] += cache_r
         e["cache_w"] += cache_w
+        e.setdefault("tok_s", 0.0)
         e["bytes_out"] += bytes_out
         elapsed = time.monotonic() - sess["t0"]
         e["ms"] += int(elapsed * 1000)
