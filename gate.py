@@ -1666,6 +1666,9 @@ class Gate(BaseHTTPRequestHandler):
         self._sess = sess
         self._rid = rid
         self._model = model
+        self._an_req = _an
+        if _st and metered:
+            self._begin_sse()
         LOG.debug("req#%d %s len=%d", rid, label, len(body or b""))
         dump(">> REQUEST", f"#{rid} {label}", self.headers, body)
         probe_request(self.headers, f"{method} {path}", body)
@@ -2048,6 +2051,7 @@ class Gate(BaseHTTPRequestHandler):
 
         try:
             while tries < POOL_TRIES and time.monotonic() < deadline:
+                self._sse_ping()
                 if net_cool_left(_net) > 0:
                     _other = "v4" if _net == "v6" else "v6"
                     if net_cool_left(_other) <= 0:
@@ -2445,14 +2449,15 @@ class Gate(BaseHTTPRequestHandler):
                                json.dumps(_anth_from_openai(obj, model),
                                           ensure_ascii=False).encode())
 
-        try:
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Cache-Control", "no-cache")
-            self.send_header("Connection", "close")
-            self.end_headers()
-        except Exception:
-            return
+        if not getattr(self, "_sse", False):
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "close")
+                self.end_headers()
+            except Exception:
+                return
 
         mid = "msg_" + os.urandom(8).hex()
         st = {"idx": 0, "kind": None, "tool_i": None, "started": False,
@@ -2550,6 +2555,54 @@ class Gate(BaseHTTPRequestHandler):
         if _lrid:
             _live_end(_lrid, st["out_tok"])
 
+    def _begin_sse(self) -> None:
+        if getattr(self, "_sse", False):
+            return
+        self._sse = True
+        self._sse_at = 0.0
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            self.close_connection = True
+        except Exception:
+            return
+        if not getattr(self, "_an_req", False):
+            try:
+                cid = "chatcmpl-" + os.urandom(8).hex()
+                self._sse_id = cid
+                self.wfile.write(("data: " + json.dumps(
+                    {"id": cid, "object": "chat.completion.chunk",
+                     "created": int(time.time()), "model": getattr(self, "_model", "-"),
+                     "choices": [{"index": 0, "delta": {"role": "assistant"},
+                                  "finish_reason": None}]}) + "\n\n").encode())
+            except Exception:
+                pass
+        self._sse_ping(force=True)
+
+    def _sse_ping(self, force: bool = False) -> None:
+        if not getattr(self, "_sse", False):
+            return
+        now = time.monotonic()
+        if not force and now - getattr(self, "_sse_at", 0.0) < 4.0:
+            return
+        self._sse_at = now
+        try:
+            self.wfile.write(b": ping\n\n")
+            self.wfile.flush()
+        except Exception:
+            pass
+
+    def _sse_write(self, data: bytes) -> None:
+        try:
+            self.wfile.write(data)
+            self.wfile.flush()
+        except Exception:
+            pass
+
     def _soft(self, is_anth: bool, model: str, stream: bool,
               why: str = "", text: str = "") -> None:
         text = text or {
@@ -2558,24 +2611,32 @@ class Gate(BaseHTTPRequestHandler):
             "pool exhausted": "429 rate limit: het key tam thoi. Thu lai sau.",
             "context too large": SOFT_CONTEXT,
         }.get(why, SOFT_TEXT)
+        with _lock:
+            _stats["soft_err"] = _stats.get("soft_err", 0) + 1
+        opened = getattr(self, "_sse", False) and stream
         try:
             body = (_soft_anthropic(model, stream, text) if is_anth
                     else _soft_openai(model, stream, text))
-            self.send_response(200)
-            self.send_header("Content-Type",
-                             "text/event-stream" if stream else "application/json")
-            self.send_header("Cache-Control", "no-cache")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            self.wfile.flush()
+            if opened:
+                self._sse_write(body)
+            else:
+                self.send_response(200)
+                self.send_header("Content-Type",
+                                 "text/event-stream" if stream else "application/json")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
         except Exception:
             pass
-        with _lock:
-            _stats["soft_err"] = _stats.get("soft_err", 0) + 1
         LOG.warn("req -> tra 200 rong (nuot loi, client khong thay) | %s", why)
 
     def _reply(self, code: int, headers, body: bytes) -> None:
+        if getattr(self, "_sse", False):
+            self._sse_write(body)
+            self._sess_account(code, body)
+            return
         try:
             self.send_response(code)
             for k, v in (headers or {}).items():
@@ -2605,23 +2666,25 @@ class Gate(BaseHTTPRequestHandler):
         ct = str(headers.get("Content-Type") or "").lower()
         streaming = "text/event-stream" in ct
         clen = headers.get("Content-Length")
+        pre = getattr(self, "_sse", False)
         chunked = False
-        self.send_response(code)
-        for k, v in headers.items():
-            if k.lower() in HOP:
-                continue
-            self.send_header(k, v)
-        if clen is not None:
-            self.send_header("Content-Length", str(clen))
-        elif streaming:
-            chunked = True
-            self.send_header("Transfer-Encoding", "chunked")
-            self.send_header("Cache-Control", "no-cache")
-            self.send_header("X-Accel-Buffering", "no")
-        else:
-            self.send_header("Connection", "close")
-            self.close_connection = True
-        self.end_headers()
+        if not pre:
+            self.send_response(code)
+            for k, v in headers.items():
+                if k.lower() in HOP:
+                    continue
+                self.send_header(k, v)
+            if clen is not None:
+                self.send_header("Content-Length", str(clen))
+            elif streaming:
+                chunked = True
+                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("X-Accel-Buffering", "no")
+            else:
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            self.end_headers()
         capture = getattr(self, "_sess", None) is not None
         buf = bytearray() if capture else None
         sent = 0

@@ -28,6 +28,13 @@ SOFT_TEXT = ("\u23f3 Gateway dang qua tai (tam het key kha dung). "
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
        "te", "trailers", "transfer-encoding", "upgrade", "host", "content-length"}
 
+
+def _read1(resp, n: int) -> bytes:
+    try:
+        return resp.read1(n)
+    except AttributeError:
+        return resp.read(n)
+
 _LOCK = threading.Lock()
 _STATE = {
     "active": 0,
@@ -278,7 +285,7 @@ class Front(BaseHTTPRequestHandler):
                     left = int(clen)
                     phase[0] = "stream"
                     while left > 0:
-                        chunk = resp.read(min(65536, left))
+                        chunk = _read1(resp, min(65536, left))
                         if not chunk:
                             break
                         self.wfile.write(chunk)
@@ -287,7 +294,7 @@ class Front(BaseHTTPRequestHandler):
                 else:
                     phase[0] = "stream"
                     while True:
-                        chunk = resp.read(65536)
+                        chunk = _read1(resp, 65536)
                         if not chunk:
                             break
                         self.wfile.write(b"%x\r\n" % len(chunk))
