@@ -55,6 +55,7 @@ def main():
     assert not g._up_allowed("zz/x", {"a", "cn"})
     assert g._up_allowed("a/x", {"a", "cn"})
     assert g._up_allowed("bare-model", {"a"})
+    assert g.up_fb_prefix() == "" or "/" not in g.up_fb_prefix()
     src = open(g.__file__, encoding="utf-8").read()
     seg = src[src.find("def _pool_proxy("):src.find("def _stream_anthropic(")]
     assert "_direct_fallback(method, path, b2," in seg, "fallback phai dung body da cat (b2)"

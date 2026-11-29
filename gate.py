@@ -776,6 +776,17 @@ def _up_allowed(model: str, pfx: set) -> bool:
     return p in pfx
 
 
+def up_fb_prefix() -> str:
+    want = (os.environ.get("GATE_UP_FB_PREFIX") or POOL_PREFIX or "a")
+    want = want.strip().strip("/")
+    if not want:
+        return ""
+    pfx = up_prefixes()
+    if pfx and want.lower() not in pfx:
+        return ""
+    return want
+
+
 def _pool_model_name(model: str) -> str:
     m = model or ""
     if "/" in m:
@@ -1928,21 +1939,29 @@ class Gate(BaseHTTPRequestHandler):
             return False
 
     def _direct_fallback(self, method, path, body, rid, label, jb=None, an=False):
+        pfx = up_fb_prefix()
+        if not pfx:
+            LOG.warn("req#%d %s bo direct fallback: khong co prefix 9router hop le",
+                     rid, label)
+            return False
         up_path = "/v1/chat/completions" if an else re.sub(r"^/v1/v1(?=/|$)", "/v1", path)
-        payload = body
+        base = None
         if an:
-            payload = _sanitize_openai(_anth_to_openai(jb) or {})
-            payload["model"] = re.sub(r"\[[^\]]*\]\s*$", "",
-                                       str(payload.get("model") or "").split("/", 1)[-1]).strip()
-            payload = json.dumps(payload, ensure_ascii=False).encode()
+            base = _sanitize_openai(_anth_to_openai(jb) or {})
         elif body:
             try:
                 _o = json.loads(body)
-                if isinstance(_o, dict) and _o.get("messages"):
-                    payload = json.dumps(_sanitize_openai(_o),
-                                         ensure_ascii=False).encode()
             except Exception:
-                payload = body
+                _o = None
+            if isinstance(_o, dict) and _o.get("messages"):
+                base = _sanitize_openai(_o)
+        if base is None:
+            return False
+        _bare = _pool_model_name(str(base.get("model") or ""))
+        if not _bare:
+            return False
+        base["model"] = pfx + "/" + _bare
+        payload = json.dumps(base, ensure_ascii=False).encode()
         req = urllib.request.Request(UP + up_path,
                                      data=payload if payload else None,
                                      method=method)
