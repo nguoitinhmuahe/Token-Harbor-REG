@@ -744,6 +744,36 @@ POOL_MODELS = tuple(x.strip() for x in (
     or "deepseek-v4.1-flash:free,deepseek-v4-flash:free").split(",") if x.strip())
 UP_MODELS = tuple(x.strip().lower() for x in
                   (os.environ.get("GATE_UP_MODELS") or "").split(",") if x.strip())
+_UP_PFX = {"at": 0.0, "set": set()}
+
+
+def up_prefixes() -> set:
+    now = time.monotonic()
+    if now - _UP_PFX["at"] < 60 and _UP_PFX["set"]:
+        return _UP_PFX["set"]
+    try:
+        req = urllib.request.Request(UP + "/api/provider-nodes",
+                                     headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=3) as r:
+            d = json.loads(r.read().decode("utf-8", "replace"))
+        pfx = {str(n.get("prefix") or "").strip().lower()
+               for n in (d.get("nodes") or []) if n.get("prefix")}
+        if pfx:
+            _UP_PFX["set"] = pfx
+            _UP_PFX["at"] = now
+    except Exception:
+        pass
+    return _UP_PFX["set"]
+
+
+def _up_allowed(model: str, pfx: set) -> bool:
+    m = (model or "").lower()
+    if "/" not in m:
+        return True
+    p = m.split("/", 1)[0]
+    if not pfx:
+        return True
+    return p in pfx
 
 
 def _pool_model_name(model: str) -> str:
@@ -1730,10 +1760,27 @@ class Gate(BaseHTTPRequestHandler):
             _nm = _pool_model_name(model).lower()
             if not any(model.lower().startswith(x) or _nm.startswith(x)
                        for x in UP_MODELS):
+                _msg = "model khong duoc bat tren gateway nay: %s" % model
+                if _st:
+                    return self._soft(_an, model, True, "model not enabled", _msg)
                 out = json.dumps({"error": {
-                    "message": "model khong duoc bat tren gateway nay: %s" % model,
-                    "type": "invalid_request_error",
+                    "message": _msg, "type": "invalid_request_error",
                     "code": "model_not_enabled"}}).encode()
+                return self._reply(404, {"Content-Type": "application/json"}, out)
+
+        if metered and jb is not None and "/" in (model or ""):
+            _pfx = up_prefixes()
+            if _pfx and not _up_allowed(model, _pfx):
+                _p = model.split("/", 1)[0]
+                _msg = ("prefix '%s' khong co provider tren 9router. Dang co: %s"
+                        % (_p, ", ".join(sorted(_pfx))))
+                LOG.warn("req#%d %s chan prefix la -> khong ban len 9router",
+                         rid, label)
+                if _st:
+                    return self._soft(_an, model, True, "unknown prefix", _msg)
+                out = json.dumps({"error": {
+                    "message": _msg, "type": "invalid_request_error",
+                    "code": "unknown_provider_prefix"}}).encode()
                 return self._reply(404, {"Content-Type": "application/json"}, out)
 
         while True:

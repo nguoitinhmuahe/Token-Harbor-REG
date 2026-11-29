@@ -52,6 +52,9 @@ def main():
         assert g._clean_proxy("1.2.3.4:8080::") == "1.2.3.4:8080"
         assert g._clean_proxy("bad") == ""
     assert isinstance(g.pool_proxy(), str)
+    assert not g._up_allowed("zz/x", {"a", "cn"})
+    assert g._up_allowed("a/x", {"a", "cn"})
+    assert g._up_allowed("bare-model", {"a"})
     src = open(g.__file__, encoding="utf-8").read()
     seg = src[src.find("def _pool_proxy("):src.find("def _stream_anthropic(")]
     assert "_direct_fallback(method, path, b2," in seg, "fallback phai dung body da cat (b2)"
