@@ -9,6 +9,34 @@ except ImportError:
     import nine_gate as g
 
 
+def undefined_globals(path):
+    import builtins
+    import symtable
+    src = open(path, encoding="utf-8").read()
+    top = symtable.symtable(src, path, "exec")
+    defined = set()
+    for s in top.get_symbols():
+        if (s.is_assigned() or s.is_imported() or s.is_parameter()
+                or s.is_namespace()):
+            defined.add(s.get_name())
+    builtin = set(dir(builtins))
+    missing = set()
+
+    def walk(t):
+        for s in t.get_symbols():
+            if s.is_global() and s.is_referenced():
+                n = s.get_name()
+                if n.startswith("__") and n.endswith("__"):
+                    continue
+                if n not in defined and n not in builtin:
+                    missing.add((t.get_name(), n))
+        for c in t.get_children():
+            walk(c)
+
+    walk(top)
+    return missing
+
+
 def body(msgs, system=True):
     o = {"model": "a/deepseek-v4.1-flash:free", "max_tokens": 512,
          "messages": msgs}
@@ -18,6 +46,12 @@ def body(msgs, system=True):
 
 
 def main():
+    miss = undefined_globals(g.__file__)
+    assert not miss, "undefined globals: %s" % sorted(miss)[:10]
+    if hasattr(g, "_clean_proxy"):
+        assert g._clean_proxy("1.2.3.4:8080::") == "1.2.3.4:8080"
+        assert g._clean_proxy("bad") == ""
+    assert isinstance(g.pool_proxy(), str)
     big = [{"role": "user", "content": "x" * 50000},
            {"role": "assistant", "content": "y" * 50000,
             "tool_calls": [{"id": "1", "type": "function",
