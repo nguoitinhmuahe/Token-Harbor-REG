@@ -94,9 +94,10 @@ def main():
     assert hasattr(g.Gate, "_fail")
     assert not hasattr(g, "SOFT_TEXT")
     _src = io.open(g.__file__, encoding="utf-8-sig").read()
-    for _bad in ("Gateway dang qua tai", "network dang cooldown",
-                 "het key tam thoi", "ca hai network"):
-        assert _bad not in _src, _bad
+    _bad = ("Gateway " + "dang qua tai", "network dang " + "cooldown",
+            "het key " + "tam thoi", "ca hai " + "network")
+    for _t in _bad:
+        assert _t not in _src, _t
 
     huge = body([{"role": "user", "content": "x" * 100000},
                  {"role": "assistant", "content": "y" * 100000},
