@@ -1383,6 +1383,7 @@ async def _create_key(page, rand_name):
 
 
 async def register_one(conn, semaphore, pool, ipbad=None):
+    global NET_MODE
     async with semaphore:
         rand_name = gen_random_string(10)
         password = PASSWORD if not ONE_PASSWORD else gen_password()
@@ -1864,7 +1865,7 @@ async def _net_guard():
 
 
 async def main():
-    global UI
+    global UI, NET_MODE
     if not reset_outputs():
         print("[START] không xoá được tokens.txt/accounts.txt (đang bị giữ?) -> dừng")
         return
