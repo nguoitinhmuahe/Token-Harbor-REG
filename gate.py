@@ -220,6 +220,8 @@ def net_pick() -> str:
         return "v6"
     if _NET_COOL.get("v4", 0.0) <= now:
         return "v4"
+    if not v6_on():
+        return "v4"
     return "v6" if _NET_COOL.get("v6", 0.0) <= _NET_COOL.get("v4", 0.0) else "v4"
 
 
@@ -2164,8 +2166,9 @@ class Gate(BaseHTTPRequestHandler):
                         POOL.ok(k2)
                     elif res[0] == "http" and res[3] == 429:
                         _pb = (res[5] or b"")[:300].decode("utf-8", "replace").lower()
+                        _src2 = res[6] if len(res) > 6 else ""
                         if "network address" in _pb or "sharing this network" in _pb:
-                            if PROXY_AUTO:
+                            if PROXY_AUTO and not _src2:
                                 ask_proxy_rotate(60)
                         else:
                             POOL.park_key(k2, retry_after(res[4] or {}, res[5] or b"") + 2)
@@ -2183,21 +2186,15 @@ class Gate(BaseHTTPRequestHandler):
                                  rid, label, _net)
                     else:
                         _soon = min(net_cool_left("v6"), net_cool_left("v4"))
-                        if time.monotonic() + min(_soon, 5.0) < deadline:
-                            time.sleep(min(_soon, 5.0))
+                        _nap = max(0.5, min(_soon, 10.0))
+                        if time.monotonic() + _nap < deadline:
+                            time.sleep(_nap)
                             continue
-                        if self._direct_fallback(method, path, b2, rid, label, jb, is_anth):
-                            return
-                        self._soft(is_anth, model, want_stream,
-                                   "both networks cooling",
-                                   "429 rate limit: ca hai network dang cooldown. Thu lai sau.")
-                        return
                 if _IP429_UNTIL > time.monotonic() and not inflight:
                     if self._direct_fallback(method, path, b2, rid, label, jb, is_anth):
                         return
-                    self._soft(is_anth, model, want_stream, "network cooling",
-                               "429 rate limit: network dang cooldown. Thu lai sau.")
-                    return
+                    time.sleep(1.0)
+                    continue
                 while len(inflight) < local_hedge and tries < max_tries:
                     got = POOL_UP_SEM.acquire(timeout=0.2 if inflight else 5.0)
                     if not got:
@@ -2238,24 +2235,23 @@ class Gate(BaseHTTPRequestHandler):
                                 continue
                             if self._direct_fallback(method, path, b2, rid, label, jb, is_anth):
                                 return
-                            self._soft(is_anth, model, want_stream,
-                                       "both networks cooling",
-                                       "429 rate limit: ca hai network dang cooldown. Thu lai sau.")
-                            return
+                            time.sleep(max(0.5, min(_soon, 10.0)))
+                            continue
                     if self._direct_fallback(method, path, b2, rid, label, jb, is_anth):
                         return
                     if waits % 8 == 0:
                         ask_rotate(45)
-                    if time.monotonic() + 0.5 < deadline and tries < POOL_TRIES:
+                    if time.monotonic() + 1.0 < deadline:
                         waits += 1
-                        time.sleep(0.5)
+                        time.sleep(1.0)
+                        if tries >= POOL_TRIES:
+                            tries = 0
                         continue
                     with _lock:
                         _stats["err429"] += 1
                         _stats["pool_empty"] = _stats.get("pool_empty", 0) + 1
                     LOG.warn("req#%d %s pool empty (%ds left)", rid, label, int(wait_all))
-                    self._soft(is_anth, model, want_stream,
-                               "pool empty, %ds left" % int(wait_all))
+                    self._fail(503, "upstream rate limited")
                     return
 
                 done, _pending = cf.wait(list(inflight),
@@ -2326,7 +2322,7 @@ class Gate(BaseHTTPRequestHandler):
                                                    time.monotonic() + 0.1)
                                 tries = max(0, tries - 1)
                                 ask_rotate(45)
-                                if PROXY_AUTO:
+                                if PROXY_AUTO and not _src:
                                     ask_proxy_rotate(60)
                                 with _lock:
                                     _stats["ip429_cool"] = _stats.get("ip429_cool", 0) + 1
@@ -2528,10 +2524,9 @@ class Gate(BaseHTTPRequestHandler):
 
                 if fatal is not None and not inflight:
                     code = fatal[0]
-                    LOG.warn("req#%d %s -> %d (het key, nuot -> 200 rong)",
-                             rid, label, code)
-                    self._soft(is_anth, model, want_stream,
-                               "fatal %d, out of keys" % code)
+                    LOG.warn("req#%d %s -> %d (het key)", rid, label, code)
+                    self._fail(code if code >= 400 else 503,
+                               "upstream error %d" % code)
                     return
                 if local_hedge < hedge_max:
                     local_hedge = min(local_hedge + 2, hedge_max)
@@ -2539,8 +2534,8 @@ class Gate(BaseHTTPRequestHandler):
             pass
 
         if fatal is not None:
-            self._soft(is_anth, model, want_stream,
-                       "fatal %d at end" % fatal[0])
+            self._fail(fatal[0] if fatal[0] >= 400 else 503,
+                       "upstream error %d" % fatal[0])
             return
         with _lock:
             _stats["other"] += 1
@@ -2549,10 +2544,9 @@ class Gate(BaseHTTPRequestHandler):
             return
         if self._direct_fallback(method, path, b2, rid, label, jb, is_anth):
             return
-        LOG.warn("req#%d %s pool het %d luot thu -> 200 rong (nuot loi)",
+        LOG.warn("req#%d %s pool het %d luot thu -> loi 503",
                  rid, label, POOL_TRIES)
-        self._soft(is_anth, model, want_stream, "pool exhausted",
-                   "429 rate limit: het key tam thoi. Thu lai sau.")
+        self._fail(503, "upstream rate limited")
 
     def _stream_anthropic(self, code, headers, r, model, sstream: bool = False):
         ct = str(headers.get("Content-Type") or "").lower()
@@ -2729,11 +2723,10 @@ class Gate(BaseHTTPRequestHandler):
     def _soft(self, is_anth: bool, model: str, stream: bool,
               why: str = "", text: str = "") -> None:
         text = text or {
-            "both networks cooling": "429 rate limit: ca hai network dang cooldown. Thu lai sau.",
-            "network cooling": "429 rate limit: network dang cooldown. Thu lai sau.",
-            "pool exhausted": "429 rate limit: het key tam thoi. Thu lai sau.",
             "context too large": SOFT_CONTEXT,
-        }.get(why, SOFT_TEXT)
+        }.get(why, "")
+        if not text:
+            return self._fail(503, "upstream unavailable")
         with _lock:
             _stats["soft_err"] = _stats.get("soft_err", 0) + 1
         opened = getattr(self, "_sse", False) and stream
@@ -2754,6 +2747,28 @@ class Gate(BaseHTTPRequestHandler):
         except Exception:
             pass
         LOG.warn("req -> tra 200 rong (nuot loi, client khong thay) | %s", why)
+
+    def _fail(self, code: int, msg: str) -> None:
+        with _lock:
+            _stats["fail_err"] = _stats.get("fail_err", 0) + 1
+        LOG.warn("req -> loi HTTP %d (khong gia tra loi): %s", code, msg)
+        if getattr(self, "_sse", False):
+            try:
+                ev = json.dumps({"error": {"message": msg,
+                                           "type": "upstream_error",
+                                           "code": code}}, ensure_ascii=False)
+                self._sse_write(("data: " + ev + "\n\n").encode())
+                self._sse_write(b"data: [DONE]\n\n")
+            except Exception:
+                pass
+            return
+        out = json.dumps({"error": {"message": msg,
+                                    "type": "upstream_error",
+                                    "code": code}}, ensure_ascii=False).encode()
+        try:
+            self._reply(code, {"Content-Type": "application/json"}, out)
+        except Exception:
+            pass
 
     def _reply(self, code: int, headers, body: bytes) -> None:
         if getattr(self, "_sse", False):
