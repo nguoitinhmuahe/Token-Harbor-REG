@@ -768,10 +768,9 @@ def _up_allowed(model: str, pfx: set) -> bool:
     m = (model or "").lower()
     if "/" not in m:
         return True
-    p = m.split("/", 1)[0]
     if not pfx:
         return True
-    return p in pfx
+    return m.split("/", 1)[0] in pfx or any(m.startswith(p + "/") for p in pfx)
 
 
 def up_fb_prefix() -> str:
@@ -788,7 +787,7 @@ def up_fb_prefix() -> str:
 def _pool_model_name(model: str) -> str:
     m = model or ""
     if "/" in m:
-        m = m.split("/", 1)[1]
+        m = m.rsplit("/", 1)[1]
     return re.sub(r"\[[^\]]*\]\s*$", "", m).strip()
 
 
