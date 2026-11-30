@@ -108,7 +108,7 @@ _POOL_PORT = _POOL_SPLIT.port or 443
 _POOL_BASE = (_POOL_SPLIT.path or "").rstrip("/")
 
 POOL_PROXY_FILE = os.path.join(HERE, ".pool_proxy")
-PROXY_AUTO = (os.environ.get("GATE_POOL_PROXY_AUTO") or "0").strip() == "1"
+PROXY_AUTO = bool((os.environ.get("GATE_POOL_PROXY") or "").strip())
 _PROXY_CACHE = {"raw": "", "at": 0.0}
 
 
@@ -522,10 +522,6 @@ def _anth_err(code, payload, msg=""):
     return json.dumps({"type": "error", "error": {"type": typ, "message": m}}).encode()
 
 
-SOFT_TEXT = ("\u23f3 Gateway dang qua tai (tam het key kha dung). "
-             "Gui lai tin nhan nay giup minh.")
-
-
 SOFT_BLOCK = ("\u26d4 Upstream chan noi dung cua turn nay (content safety). "
               "Thu lai voi noi dung khac giup minh.")
 SOFT_CONTEXT = ("\u26a0 Context qua lon (vuot gioi han free 4 MB). "
@@ -533,7 +529,7 @@ SOFT_CONTEXT = ("\u26a0 Context qua lon (vuot gioi han free 4 MB). "
 
 
 def _soft_openai(model: str, stream: bool, text: str = "") -> bytes:
-    text = text or SOFT_TEXT
+    text = text or ""
     now = int(time.time())
     cid = "chatcmpl-" + os.urandom(8).hex()
     if stream:
@@ -562,7 +558,7 @@ def _soft_openai(model: str, stream: bool, text: str = "") -> bytes:
 
 
 def _soft_anthropic(model: str, stream: bool, text: str = "") -> bytes:
-    text = text or SOFT_TEXT
+    text = text or ""
     mid = "msg_" + os.urandom(8).hex()
     if stream:
         def ev(name, obj):

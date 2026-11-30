@@ -22,9 +22,6 @@ IDLE = float(os.environ.get("FRONT_IDLE") or 0)
 BACKEND_WAIT = float(os.environ.get("FRONT_BACKEND_WAIT") or 25)
 LOGP = os.environ.get("FRONT_LOG") or os.path.join(HERE, "logs", "gate_front.log")
 
-SOFT_TEXT = ("\u23f3 Gateway dang qua tai (tam het key kha dung). "
-             "Gui lai tin nhan nay giup minh.")
-
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
        "te", "trailers", "transfer-encoding", "upgrade", "host", "content-length"}
 
@@ -154,74 +151,18 @@ class Front(BaseHTTPRequestHandler):
             pass
 
     def _soft(self, method: str, path: str, body: bytes) -> None:
-        import os as _os
         anth = path.split("?")[0].rstrip("/").endswith("/messages")
-        stream = False
-        try:
-            jb = json.loads((body or b"").decode("utf-8", "replace"))
-            stream = bool(jb.get("stream")) if isinstance(jb, dict) else False
-        except Exception:
-            stream = b'"stream":true' in (body or b"").replace(b" ", b"")
+        msg = "backend khong phan hoi"
         if anth:
-            mid = "msg_" + _os.urandom(8).hex()
-            ev = lambda n, o: ("event: %s\ndata: %s\n\n"
-                               % (n, json.dumps(o))).encode()
-            if stream:
-                out = (ev("message_start", {"type": "message_start", "message": {
-                            "id": mid, "type": "message", "role": "assistant",
-                            "model": "gate", "content": [], "stop_reason": None,
-                            "stop_sequence": None,
-                            "usage": {"input_tokens": 0, "output_tokens": 0}}})
-                       + ev("content_block_start", {"type": "content_block_start",
-                             "index": 0, "content_block": {"type": "text",
-                                                           "text": ""}})
-                       + ev("content_block_delta", {"type": "content_block_delta",
-                             "index": 0,
-                             "delta": {"type": "text_delta",
-                                       "text": SOFT_TEXT}})
-                       + ev("content_block_stop", {"type": "content_block_stop",
-                                                    "index": 0})
-                       + ev("message_delta", {"type": "message_delta",
-                             "delta": {"stop_reason": "end_turn",
-                                       "stop_sequence": None},
-                             "usage": {"output_tokens": 0}})
-                       + ev("message_stop", {"type": "message_stop"}))
-            else:
-                out = json.dumps({
-                    "id": mid, "type": "message", "role": "assistant",
-                    "model": "gate", "content": [{"type": "text", "text": SOFT_TEXT}],
-                    "stop_reason": "end_turn", "stop_sequence": None,
-                    "usage": {"input_tokens": 0, "output_tokens": 0}}).encode()
-            ct = "text/event-stream" if stream else "application/json"
+            out = json.dumps({"type": "error", "error": {
+                "type": "api_error", "message": msg}}).encode()
         else:
-            cid = "chatcmpl-" + _os.urandom(8).hex()
-            now = int(time.time())
-            if stream:
-                mk = lambda d: ("data: " + json.dumps(d) + "\n\n").encode()
-                out = (mk({"id": cid, "object": "chat.completion.chunk",
-                           "created": now, "model": "gate",
-                           "choices": [{"index": 0,
-                                        "delta": {"role": "assistant"},
-                                        "finish_reason": None}]})
-                       + mk({"id": cid, "object": "chat.completion.chunk",
-                             "created": now, "model": "gate",
-                             "choices": [{"index": 0, "delta": {},
-                                          "finish_reason": "stop"}]})
-                       + b"data: [DONE]\n\n")
-                ct = "text/event-stream"
-            else:
-                out = json.dumps({
-                    "id": cid, "object": "chat.completion", "created": now,
-                    "model": "gate",
-                    "choices": [{"index": 0,
-                                 "message": {"role": "assistant", "content": SOFT_TEXT},
-                                 "finish_reason": "stop"}],
-                    "usage": {"prompt_tokens": 0, "completion_tokens": 0,
-                              "total_tokens": 0}}).encode()
-                ct = "application/json"
+            out = json.dumps({"error": {"message": msg,
+                                        "type": "upstream_error",
+                                        "code": 502}}).encode()
         try:
-            self.send_response(200)
-            self.send_header("Content-Type", ct)
+            self.send_response(502)
+            self.send_header("Content-Type", "application/json")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Content-Length", str(len(out)))
             self.end_headers()

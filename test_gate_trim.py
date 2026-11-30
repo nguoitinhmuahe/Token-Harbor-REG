@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import sys
@@ -12,7 +13,7 @@ except ImportError:
 def undefined_globals(path):
     import builtins
     import symtable
-    src = open(path, encoding="utf-8").read()
+    src = open(path, encoding="utf-8-sig").read()
     top = symtable.symtable(src, path, "exec")
     defined = set()
     for s in top.get_symbols():
@@ -90,8 +91,12 @@ def main():
     assert o["choices"][0]["message"]["content"] == g.SOFT_BLOCK
     o = json.loads(g._soft_anthropic("m", False, g.SOFT_BLOCK))
     assert o["content"][0]["text"] == g.SOFT_BLOCK
-    assert g.SOFT_TEXT in json.loads(g._soft_openai("m", False))[
-        "choices"][0]["message"]["content"]
+    assert hasattr(g.Gate, "_fail")
+    assert not hasattr(g, "SOFT_TEXT")
+    _src = io.open(g.__file__, encoding="utf-8-sig").read()
+    for _bad in ("Gateway dang qua tai", "network dang cooldown",
+                 "het key tam thoi", "ca hai network"):
+        assert _bad not in _src, _bad
 
     huge = body([{"role": "user", "content": "x" * 100000},
                  {"role": "assistant", "content": "y" * 100000},
