@@ -175,7 +175,7 @@ class Runner:
             })
             if cfg.get("nine_provider"):
                 env["REG_NINE_PROVIDER"] = str(cfg["nine_provider"])
-            env["MAIL_PROVIDER"] = str(cfg.get("mail") or "custom")
+            env["MAIL_PROVIDER"] = str(cfg.get("mail") or "mailtm")
             os.makedirs(LOG_DIR, exist_ok=True)
             stamp = time.strftime("%Y%m%d_%H%M%S")
             self.logfile = os.path.join(LOG_DIR, f"reg_{stamp}.log")

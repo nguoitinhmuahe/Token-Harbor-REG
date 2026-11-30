@@ -44,10 +44,10 @@ if sys.stdout.isatty():
 
 WORKER_API = ""
 DOMAIN = ""
-MAIL_PROVIDER = (os.environ.get("MAIL_PROVIDER") or "tempmail").strip().lower()
-if MAIL_PROVIDER not in tempmail.PROVIDERS:
-    print(f"[MAIL] provider lạ {MAIL_PROVIDER!r} -> dùng custom")
-    MAIL_PROVIDER = "custom"
+MAIL_PROVIDER = (os.environ.get("MAIL_PROVIDER") or "mailtm").strip().lower()
+if MAIL_PROVIDER not in tempmail.PROVIDERS and MAIL_PROVIDER != "random":
+    print("[MAIL] provider %r -> dung mailtm" % MAIL_PROVIDER)
+    MAIL_PROVIDER = "mailtm"
 PASSWORD = os.environ.get("REG_PASSWORD", "MatKhauManh123!")
 ONE_PASSWORD = (os.environ.get("REG_ONE_PASSWORD") or "1").strip().lower() not in (
     "0", "false", "off", "no")
