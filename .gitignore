@@ -25,3 +25,30 @@ router.json
 .guard_pid_*.json
 .guard_stop
 .gate_pruned.txt
+
+# macOS / local runtime
+.DS_Store
+.venv/
+venv/
+pool_out.txt
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+tokens.txt.bak
+accounts.txt.bak
+accounts.db.bak
+
+# Next.js app (repo root)
+node_modules
+.next
+out
+.env*.local
+.vercel
+next-env.d.ts
+*.tsbuildinfo
+.env*
+supabase/.temp/

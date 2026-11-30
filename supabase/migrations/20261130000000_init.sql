@@ -1,0 +1,541 @@
+-- VxezeRouter schema: profiles, api keys, upstream pool, billing, logs, settings.
+-- Run once in the Supabase SQL editor (see README).
+
+-- gen_random_uuid() is core on PG13+; pgcrypto is only needed on older builds.
+do $$
+begin
+  create extension if not exists pgcrypto;
+exception
+  when others then null;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- tables
+-- ---------------------------------------------------------------------------
+
+create table if not exists public.profiles (
+  id uuid primary key references auth.users (id) on delete cascade,
+  email text not null,
+  role text not null default 'user' check (role in ('user', 'admin')),
+  balance_credits bigint not null default 0 check (balance_credits >= 0),
+  is_banned boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.api_keys (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  name text not null,
+  key_prefix text not null default 'sk-hub-',
+  key_hash text not null unique,
+  key_display text not null,
+  quota_limit bigint,
+  credits_used bigint not null default 0,
+  rpm_limit int not null default 30 check (rpm_limit > 0),
+  is_active boolean not null default true,
+  last_used_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create index if not exists api_keys_user_idx on public.api_keys (user_id, created_at desc);
+
+create table if not exists public.upstream_keys (
+  id uuid primary key default gen_random_uuid(),
+  label text not null,
+  base_url text not null default 'https://api.openai.com/v1',
+  api_key text not null,
+  quota_check_url text,
+  is_active boolean not null default true,
+  status text not null default 'healthy'
+    check (status in ('healthy', 'cooldown', 'exhausted', 'invalid')),
+  req_used int not null default 0,
+  error_count int not null default 0,
+  cooldown_until timestamptz,
+  last_checked_at timestamptz,
+  last_used_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create index if not exists upstream_pick_idx
+  on public.upstream_keys (is_active, last_used_at nulls first);
+-- Ingest upserts on api_key, so the column has to be unique. A table created
+-- before that index can already hold duplicates; drop the older rows (same key
+-- range, newest wins) before the index is built, or the re-run aborts.
+delete from public.upstream_keys a
+  using public.upstream_keys b
+ where a.api_key = b.api_key
+   and (a.created_at, a.id) < (b.created_at, b.id);
+create unique index if not exists upstream_keys_api_key_key on public.upstream_keys (api_key);
+
+create table if not exists public.redemption_codes (
+  id uuid primary key default gen_random_uuid(),
+  code text not null unique,
+  credits bigint not null check (credits > 0),
+  max_uses int not null default 1 check (max_uses > 0),
+  used_count int not null default 0,
+  expires_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.orders (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  package_name text not null,
+  amount_display text not null,
+  credits bigint not null check (credits > 0),
+  payment_method text not null,
+  transaction_ref text,
+  status text not null default 'pending'
+    check (status in ('pending', 'approved', 'rejected')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists orders_status_idx on public.orders (status, created_at desc);
+-- One live order per transaction reference; a rejected order may be resubmitted.
+-- Drop pre-existing duplicates (oldest goes) before the index is built.
+delete from public.orders a
+  using public.orders b
+ where a.user_id = b.user_id
+   and a.transaction_ref = b.transaction_ref
+   and a.status <> 'rejected'
+   and b.status <> 'rejected'
+   and a.transaction_ref is not null
+   and (a.created_at, a.id) < (b.created_at, b.id);
+create unique index if not exists orders_user_ref_key
+  on public.orders (user_id, transaction_ref)
+  where status <> 'rejected' and transaction_ref is not null;
+
+create table if not exists public.usage_logs (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  api_key_id uuid references public.api_keys (id) on delete set null,
+  upstream_key_id uuid references public.upstream_keys (id) on delete set null,
+  endpoint text not null check (endpoint in ('openai', 'anthropic')),
+  model text not null,
+  prompt_tokens int not null default 0,
+  completion_tokens int not null default 0,
+  total_tokens int not null default 0,
+  credits_charged bigint not null default 0,
+  status_code int not null default 200,
+  latency_ms int not null default 0,
+  created_at timestamptz not null default now()
+);
+create index if not exists usage_logs_key_time_idx
+  on public.usage_logs (api_key_id, created_at desc);
+create index if not exists usage_logs_time_idx on public.usage_logs (created_at desc);
+create index if not exists usage_logs_user_time_idx
+  on public.usage_logs (user_id, created_at desc);
+
+create table if not exists public.settings (
+  key text primary key,
+  value jsonb not null
+);
+
+-- ---------------------------------------------------------------------------
+-- defaults
+-- ---------------------------------------------------------------------------
+
+insert into public.settings (key, value) values
+  ('site_name', '"VxezeRouter"'),
+  ('signup_bonus_credits', '2000'),
+  ('pricing', '{"in_per_mtok": 300, "out_per_mtok": 900}'),
+  ('payment_qr_url', '""'),
+  ('payment_instructions', '"Transfer the amount, then submit the transaction reference below."'),
+  ('admin_webhook_url', '""'),
+  ('models', '[
+    {"id": "gpt-4o-mini", "alias": "gpt-4o-mini", "upstream_model": "gpt-4o-mini", "name": "GPT-4o mini", "context_window": 128000, "price_in_per_mtok": 150, "price_out_per_mtok": 600, "active": true},
+    {"id": "claude-sonnet-4", "alias": "claude-sonnet-4", "upstream_model": "claude-sonnet-4", "name": "Claude Sonnet 4", "context_window": 200000, "price_in_per_mtok": 300, "price_out_per_mtok": 1500, "active": true}
+  ]')
+on conflict (key) do nothing;
+
+-- ---------------------------------------------------------------------------
+-- helpers / triggers
+-- ---------------------------------------------------------------------------
+
+create or replace function public.is_admin()
+returns boolean
+language sql
+security definer
+set search_path = public
+stable
+as $$
+  select exists (
+    select 1 from public.profiles
+    where id = auth.uid() and role = 'admin'
+  );
+$$;
+
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  first_user boolean;
+  bonus bigint;
+begin
+  select not exists (select 1 from public.profiles) into first_user;
+  begin
+    select coalesce((value #>> '{}')::bigint, 0) into bonus
+    from public.settings where key = 'signup_bonus_credits';
+  exception when others then
+    bonus := 0;
+  end;
+
+  insert into public.profiles (id, email, role, balance_credits)
+  values (
+    new.id,
+    coalesce(new.email, ''),
+    case when first_user then 'admin' else 'user' end,
+    case when first_user then 0 else coalesce(bonus, 0) end
+  )
+  on conflict (id) do nothing;
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+create or replace function public.touch_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at := now();
+  return new;
+end;
+$$;
+
+drop trigger if exists orders_touch_updated_at on public.orders;
+create trigger orders_touch_updated_at
+  before update on public.orders
+  for each row execute function public.touch_updated_at();
+
+-- ---------------------------------------------------------------------------
+-- atomic rpcs
+-- ---------------------------------------------------------------------------
+
+create or replace function public.bump_upstream_req(p_id uuid)
+returns void
+language sql
+security definer
+set search_path = public
+as $$
+  update public.upstream_keys
+     set req_used = req_used + 1,
+         last_used_at = now()
+   where id = p_id;
+$$;
+
+create or replace function public.check_key_rpm(p_api_key_id uuid, p_rpm_limit int)
+returns boolean
+language sql
+security definer
+set search_path = public
+stable
+as $$
+  select count(*) < p_rpm_limit
+  from public.usage_logs
+  where api_key_id = p_api_key_id
+    and created_at > now() - interval '60 seconds';
+$$;
+
+create or replace function public.deduct_user_credits(
+  p_user_id uuid,
+  p_api_key_id uuid,
+  p_amount bigint
+)
+returns bigint
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  remaining bigint;
+begin
+  update public.profiles
+     set balance_credits = greatest(0, balance_credits - p_amount)
+   where id = p_user_id
+  returning balance_credits into remaining;
+
+  update public.api_keys
+     set credits_used = credits_used + p_amount,
+         last_used_at = now()
+   where id = p_api_key_id
+     and user_id = p_user_id;
+
+  return coalesce(remaining, 0);
+end;
+$$;
+
+create or replace function public.redeem_code_atomic(p_user_id uuid, p_code text)
+returns bigint
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  code_row public.redemption_codes;
+  new_balance bigint;
+begin
+  select * into code_row
+  from public.redemption_codes
+  where code = upper(trim(p_code))
+  for update;
+
+  if code_row.id is null then
+    raise exception 'CODE_NOT_FOUND';
+  end if;
+  if code_row.expires_at is not null and code_row.expires_at < now() then
+    raise exception 'CODE_EXPIRED';
+  end if;
+  if code_row.used_count >= code_row.max_uses then
+    raise exception 'CODE_EXHAUSTED';
+  end if;
+
+  update public.redemption_codes
+     set used_count = used_count + 1
+   where id = code_row.id;
+
+  update public.profiles
+     set balance_credits = balance_credits + code_row.credits
+   where id = p_user_id
+  returning balance_credits into new_balance;
+
+  return new_balance;
+end;
+$$;
+
+create or replace function public.approve_order_atomic(p_order_id uuid)
+returns bigint
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  order_row public.orders;
+  new_balance bigint;
+begin
+  update public.orders
+     set status = 'approved'
+   where id = p_order_id
+     and status = 'pending'
+  returning * into order_row;
+
+  if order_row.id is null then
+    raise exception 'ORDER_NOT_PENDING';
+  end if;
+
+  -- Re-derive the credits from the package instead of trusting the stored
+  -- column: orders are inserted by the server, but the price table is the
+  -- source of truth and a forged row should not mint its own balance.
+  order_row.credits := case lower(trim(order_row.package_name))
+    when 'starter' then 5000000
+    when 'pro' then 22000000
+    when 'scale' then 60000000
+    else null
+  end;
+  if order_row.credits is null then
+    raise exception 'UNKNOWN_ORDER_PACKAGE';
+  end if;
+
+  update public.profiles
+     set balance_credits = balance_credits + order_row.credits
+   where id = order_row.user_id
+  returning balance_credits into new_balance;
+
+  return new_balance;
+end;
+$$;
+
+create or replace function public.prune_old_usage_logs(p_days int default 30)
+returns bigint
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  removed bigint;
+begin
+  delete from public.usage_logs
+  where created_at < now() - make_interval(days => p_days);
+  get diagnostics removed = row_count;
+  return removed;
+end;
+$$;
+
+-- Every RPC is security definer and trusts caller-supplied ids; only the
+-- server (service role) may call them. Postgres grants EXECUTE to PUBLIC by
+-- default, so the revoke must name PUBLIC too.
+revoke execute on function public.bump_upstream_req(uuid) from public, anon, authenticated;
+revoke execute on function public.check_key_rpm(uuid, int) from public, anon, authenticated;
+revoke execute on function public.deduct_user_credits(uuid, uuid, bigint) from public, anon, authenticated;
+revoke execute on function public.redeem_code_atomic(uuid, text) from public, anon, authenticated;
+revoke execute on function public.approve_order_atomic(uuid) from public, anon, authenticated;
+revoke execute on function public.prune_old_usage_logs(int) from public, anon, authenticated;
+grant execute on function public.bump_upstream_req(uuid) to service_role;
+grant execute on function public.check_key_rpm(uuid, int) to service_role;
+grant execute on function public.deduct_user_credits(uuid, uuid, bigint) to service_role;
+grant execute on function public.redeem_code_atomic(uuid, text) to service_role;
+grant execute on function public.approve_order_atomic(uuid) to service_role;
+grant execute on function public.prune_old_usage_logs(int) to service_role;
+
+-- Defense in depth: admin-only RPC that is never legitimately called by a user.
+create or replace function public.admin_adjust_credits(p_user uuid, p_amount bigint)
+returns table (balance_credits bigint, delta bigint)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  before_balance bigint;
+  after_balance bigint;
+begin
+  select p.balance_credits into before_balance
+  from public.profiles p
+  where p.id = p_user
+  for update;
+
+  if before_balance is null then
+    raise exception 'USER_NOT_FOUND';
+  end if;
+
+  update public.profiles
+     set balance_credits = greatest(0, before_balance + p_amount)
+   where id = p_user
+  returning public.profiles.balance_credits into after_balance;
+
+  return query select after_balance, after_balance - before_balance;
+end;
+$$;
+revoke execute on function public.admin_adjust_credits(uuid, bigint) from public, anon, authenticated;
+grant execute on function public.admin_adjust_credits(uuid, bigint) to service_role;
+
+-- Probe results from the admin "Test / Sync all" run. A null status means the
+-- probe itself was inconclusive (unknown model, wrong route): keep the stored
+-- health and error counter, only stamp last_checked_at. A real result replaces
+-- both; healthy resets the error counter, anything else increments it.
+create or replace function public.mark_upstream_probe(
+  p_id uuid,
+  p_status text,
+  p_cooldown_until timestamptz
+)
+returns void
+language sql
+security definer
+set search_path = public
+as $$
+  update public.upstream_keys
+     set status = coalesce(p_status, status),
+         cooldown_until = case
+                            when p_status is null then cooldown_until
+                            else p_cooldown_until
+                          end,
+         error_count = case
+                         when p_status is null then error_count
+                         when p_status = 'healthy' then 0
+                         else error_count + 1
+                       end,
+         last_checked_at = now()
+   where id = p_id;
+$$;
+revoke execute on function public.mark_upstream_probe(uuid, text, timestamptz) from public, anon, authenticated;
+grant execute on function public.mark_upstream_probe(uuid, text, timestamptz) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- rls
+-- ---------------------------------------------------------------------------
+
+alter table public.profiles enable row level security;
+alter table public.api_keys enable row level security;
+alter table public.upstream_keys enable row level security;
+alter table public.redemption_codes enable row level security;
+alter table public.orders enable row level security;
+alter table public.usage_logs enable row level security;
+alter table public.settings enable row level security;
+
+drop policy if exists profiles_self_select on public.profiles;
+create policy profiles_self_select on public.profiles
+  for select using (id = auth.uid() or public.is_admin());
+
+drop policy if exists profiles_self_update on public.profiles;
+create policy profiles_self_update on public.profiles
+  for update using (id = auth.uid() or public.is_admin())
+  with check (id = auth.uid() or public.is_admin());
+
+-- RLS alone would let a user PATCH their own role / balance_credits / ban flag
+-- through PostgREST. The app writes profiles with the service role only, so
+-- lock column writes down to that path and keep a guard trigger as defense in
+-- depth for anything that still writes as the user.
+revoke update on public.profiles from anon, authenticated;
+
+create or replace function public.profiles_guard_cols()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is not null and not public.is_admin() then
+    if new.role is distinct from old.role
+       or new.balance_credits is distinct from old.balance_credits
+       or new.is_banned is distinct from old.is_banned then
+      raise exception 'FORBIDDEN_PROFILE_COLUMNS';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists profiles_guard_cols on public.profiles;
+create trigger profiles_guard_cols
+  before update on public.profiles
+  for each row execute function public.profiles_guard_cols();
+
+drop policy if exists api_keys_owner on public.api_keys;
+create policy api_keys_owner on public.api_keys
+  for all using (user_id = auth.uid() or public.is_admin())
+  with check (user_id = auth.uid() or public.is_admin());
+
+drop policy if exists orders_owner on public.orders;
+create policy orders_owner on public.orders
+  for select using (user_id = auth.uid() or public.is_admin());
+
+-- The server writes orders (it resolves the package), so a direct PostgREST
+-- insert cannot pick its own credits. Keep the policy off entirely.
+drop policy if exists orders_owner_insert on public.orders;
+revoke insert on public.orders from anon, authenticated;
+
+drop policy if exists orders_admin_update on public.orders;
+create policy orders_admin_update on public.orders
+  for update using (public.is_admin()) with check (public.is_admin());
+
+drop policy if exists usage_logs_owner on public.usage_logs;
+create policy usage_logs_owner on public.usage_logs
+  for select using (user_id = auth.uid() or public.is_admin());
+
+drop policy if exists upstream_admin on public.upstream_keys;
+create policy upstream_admin on public.upstream_keys
+  for all using (public.is_admin()) with check (public.is_admin());
+
+drop policy if exists codes_admin on public.redemption_codes;
+create policy codes_admin on public.redemption_codes
+  for all using (public.is_admin()) with check (public.is_admin());
+
+-- codes_admin is the only reader: every signed-in user seeing every unused
+-- code would let them redeem what is not theirs.
+drop policy if exists codes_read on public.redemption_codes;
+
+-- Public settings are readable so the shop can render payment details. The
+-- admin webhook URL is a bearer credential (e.g. a Telegram bot token in the
+-- path), so it is admin-only.
+drop policy if exists settings_read on public.settings;
+create policy settings_read on public.settings
+  for select using (key <> 'admin_webhook_url' or public.is_admin());
+
+drop policy if exists settings_admin_write on public.settings;
+create policy settings_admin_write on public.settings
+  for all using (public.is_admin()) with check (public.is_admin());

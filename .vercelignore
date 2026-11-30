@@ -1,0 +1,31 @@
+# Deploy only the Next.js app and its build configuration.
+# An allowlist also excludes newly created local account/token/runtime files.
+/*
+!/src
+!/src/**
+!/public
+!/public/**
+!/package.json
+!/package-lock.json
+!/next.config.ts
+!/next-env.d.ts
+!/tsconfig.json
+!/postcss.config.mjs
+!/vercel.json
+!/.vercelignore
+
+# Never upload secrets or local artifacts, including inside allowed folders.
+**/.env
+**/.env.*
+**/.claude/**
+**/accounts.txt*
+**/tokens.txt*
+**/*.db
+**/*.db-*
+**/*.sqlite
+**/*.sqlite3
+**/*.sqlite-*
+**/*.sqlite3-*
+**/*.log
+**/.DS_Store
+**/__pycache__/**

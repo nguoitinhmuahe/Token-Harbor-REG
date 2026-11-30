@@ -1,0 +1,61 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ink: #08090c;
+  --color-panel: #0e1015;
+  --color-panel-2: #14171e;
+  --color-line: #232833;
+  --color-line-2: #2f3542;
+  --color-fg: #e8eaf0;
+  --color-muted: #9aa3b2;
+  --color-dim: #6b7385;
+  --color-mint: #5eead4;
+  --color-mint-ink: #04211c;
+  --color-violet: #a78bfa;
+  --color-ok: #34d399;
+  --color-warn: #fbbf24;
+  --color-bad: #f87171;
+  --radius-lg: 0.625rem;
+}
+
+@layer base {
+  * {
+    border-color: var(--color-line);
+  }
+
+  html {
+    color-scheme: dark;
+  }
+
+  body {
+    background: var(--color-ink);
+    color: var(--color-fg);
+    font-size: 14px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--color-mint) 30%, transparent);
+  }
+
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .grid-bg {
+    background-image:
+      linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+    background-size: 44px 44px;
+    mask-image: radial-gradient(ellipse 80% 60% at 50% 0%, #000 40%, transparent 100%);
+  }
+
+  .glow {
+    background: radial-gradient(
+      600px 240px at 50% -40px,
+      rgba(94, 234, 212, 0.16),
+      transparent 70%
+    );
+  }
+}
