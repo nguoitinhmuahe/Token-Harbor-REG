@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { X } from "lucide-react";
 import { cn } from "./cn";
+import { useT } from "@/components/i18n-provider";
 
 export function Modal({
   open,
@@ -17,6 +18,8 @@ export function Modal({
   children: React.ReactNode;
   width?: "sm" | "md" | "lg";
 }) {
+  const t = useT();
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -50,7 +53,7 @@ export function Modal({
           <button
             onClick={onClose}
             className="rounded-md p-1 text-muted hover:bg-panel-2 hover:text-fg"
-            aria-label="Close"
+            aria-label={t("common.close")}
           >
             <X size={16} />
           </button>

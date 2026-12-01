@@ -17,6 +17,7 @@ import {
   cn,
 } from "@/components/ui";
 import { useToast } from "@/components/toast";
+import { useI18n, type T } from "@/components/i18n-provider";
 
 export interface KeyRow {
   id: string;
@@ -41,6 +42,7 @@ async function send(
   method: "POST" | "PATCH" | "DELETE",
   url: string,
   body?: Payload,
+  failure?: (status: number) => string,
 ): Promise<Payload> {
   const res = await fetch(url, {
     method,
@@ -57,32 +59,34 @@ async function send(
   }
 
   if (!res.ok || payload?.ok !== true) {
-    throw new Error(readError(payload, `Request failed (${res.status}).`));
+    throw new Error(
+      readError(payload, failure ? failure(res.status) : `Request failed (${res.status}).`),
+    );
   }
   return payload;
 }
 
-function formatCredits(value: number): string {
-  return value.toLocaleString("en-US");
+function formatCredits(value: number, locale: string): string {
+  return value.toLocaleString(locale);
 }
 
 function formatUsd(credits: number): string {
   return `$${(credits / 1_000_000).toFixed(4)}`;
 }
 
-function formatWhen(iso: string | null): string {
-  if (!iso) return "never";
+function formatWhen(iso: string | null, t: T, locale: string): string {
+  if (!iso) return t("keys.time.never");
   const then = new Date(iso).getTime();
   if (Number.isNaN(then)) return "—";
   const diff = Date.now() - then;
   const minutes = Math.floor(diff / 60_000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes}m ago`;
+  if (minutes < 1) return t("keys.time.justNow");
+  if (minutes < 60) return t("keys.time.minutes", { n: minutes });
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
+  if (hours < 24) return t("keys.time.hours", { n: hours });
   const days = Math.floor(hours / 24);
-  if (days < 30) return `${days}d ago`;
-  return new Date(then).toLocaleDateString("en-US", {
+  if (days < 30) return t("keys.time.days", { n: days });
+  return new Date(then).toLocaleDateString(locale, {
     month: "short",
     day: "numeric",
     year: "numeric",
@@ -92,16 +96,25 @@ function formatWhen(iso: string | null): string {
 function QuotaMeter({
   used,
   limit,
+  t,
+  locale,
 }: {
   used: number;
   limit: number | null;
+  t: T;
+  locale: string;
 }) {
   if (limit === null) {
     return (
       <div className="min-w-40">
-        <span className="text-[11.5px] text-muted">unlimited</span>
+        <span className="text-[11.5px] text-muted">
+          {t("keys.quota.unlimited")}
+        </span>
         <p className="num mt-1 text-[11px] text-dim">
-          {formatCredits(used)} used · ≈{formatUsd(used)}
+          {t("keys.quota.used", {
+            used: formatCredits(used, locale),
+            usd: formatUsd(used),
+          })}
         </p>
       </div>
     );
@@ -116,7 +129,7 @@ function QuotaMeter({
     <div className="min-w-40">
       <div className="num flex items-baseline justify-between gap-2 text-[11.5px]">
         <span className="text-muted">
-          {formatCredits(used)} / {formatCredits(limit)}
+          {formatCredits(used, locale)} / {formatCredits(limit, locale)}
         </span>
         <span
           className={cn(
@@ -134,7 +147,7 @@ function QuotaMeter({
         />
       </div>
       <p className="num mt-1 text-[11px] text-dim">
-        ≈{formatUsd(used)} of {formatUsd(limit)}
+        {t("keys.quota.of", { used: formatUsd(used), limit: formatUsd(limit) })}
       </p>
     </div>
   );
@@ -151,12 +164,17 @@ function ActiveSwitch({
   onToggle: () => void;
   label: string;
 }) {
+  const { t } = useI18n();
   return (
     <button
       type="button"
       role="switch"
       aria-checked={active}
-      aria-label={`${active ? "Disable" : "Enable"} ${label}`}
+      aria-label={
+        active
+          ? t("keys.toggle.disable", { name: label })
+          : t("keys.toggle.enable", { name: label })
+      }
       disabled={busy}
       onClick={onToggle}
       className={cn(
@@ -180,6 +198,8 @@ function ActiveSwitch({
 export function KeyManager({ keys }: { keys: KeyRow[] }) {
   const router = useRouter();
   const toast = useToast();
+  const { t, locale } = useI18n();
+  const numLocale = locale === "vi" ? "vi-VN" : locale;
 
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
@@ -217,7 +237,7 @@ export function KeyManager({ keys }: { keys: KeyRow[] }) {
 
     const trimmed = name.trim();
     if (trimmed.length < 1 || trimmed.length > 60) {
-      setFormError("Name must be between 1 and 60 characters.");
+      setFormError(t("keys.err.name"));
       return;
     }
 
@@ -225,7 +245,7 @@ export function KeyManager({ keys }: { keys: KeyRow[] }) {
     if (quota.trim() !== "") {
       const parsed = Number(quota);
       if (!Number.isSafeInteger(parsed) || parsed < 1) {
-        setFormError("Quota must be a positive whole number of credits.");
+        setFormError(t("keys.err.quota"));
         return;
       }
       quotaLimit = parsed;
@@ -233,27 +253,28 @@ export function KeyManager({ keys }: { keys: KeyRow[] }) {
 
     const rpmLimit = rpm.trim() === "" ? 30 : Number(rpm);
     if (!Number.isInteger(rpmLimit) || rpmLimit < 1 || rpmLimit > 600) {
-      setFormError("RPM limit must be a whole number between 1 and 600.");
+      setFormError(t("keys.err.rpm"));
       return;
     }
 
     setCreating(true);
     try {
-      const payload = await send("POST", "/api/user/keys", {
-        name: trimmed,
-        quota_limit: quotaLimit,
-        rpm_limit: rpmLimit,
-      });
+      const payload = await send(
+        "POST",
+        "/api/user/keys",
+        { name: trimmed, quota_limit: quotaLimit, rpm_limit: rpmLimit },
+        (status) => t("keys.err.request", { status }),
+      );
       if (typeof payload.key !== "string") {
-        throw new Error("The server did not return the new key.");
+        throw new Error(t("keys.err.noKey"));
       }
       setRevealed({ name: trimmed, key: payload.key });
       setCreateOpen(false);
-      toast("API key created.");
+      toast(t("keys.toast.created"));
       router.refresh();
     } catch (error) {
       setFormError(
-        error instanceof Error ? error.message : "Could not create the key.",
+        error instanceof Error ? error.message : t("keys.err.create"),
       );
     } finally {
       setCreating(false);
@@ -264,14 +285,17 @@ export function KeyManager({ keys }: { keys: KeyRow[] }) {
     if (pendingId) return;
     setPendingId(key.id);
     try {
-      await send("PATCH", `/api/user/keys/${key.id}`, {
-        is_active: !key.is_active,
-      });
-      toast(key.is_active ? "Key disabled." : "Key enabled.");
+      await send(
+        "PATCH",
+        `/api/user/keys/${key.id}`,
+        { is_active: !key.is_active },
+        (status) => t("keys.err.request", { status }),
+      );
+      toast(key.is_active ? t("keys.toast.disabled") : t("keys.toast.enabled"));
       router.refresh();
     } catch (error) {
       toast(
-        error instanceof Error ? error.message : "Could not update the key.",
+        error instanceof Error ? error.message : t("keys.err.update"),
         true,
       );
     } finally {
@@ -295,13 +319,18 @@ export function KeyManager({ keys }: { keys: KeyRow[] }) {
     setDeleting(true);
     setDeleteError(null);
     try {
-      await send("DELETE", `/api/user/keys/${deleteTarget.id}`);
-      toast(`Deleted ${deleteTarget.name}.`);
+      await send(
+        "DELETE",
+        `/api/user/keys/${deleteTarget.id}`,
+        undefined,
+        (status) => t("keys.err.request", { status }),
+      );
+      toast(t("keys.toast.deleted", { name: deleteTarget.name }));
       setDeleteTarget(null);
       router.refresh();
     } catch (error) {
       setDeleteError(
-        error instanceof Error ? error.message : "Could not delete the key.",
+        error instanceof Error ? error.message : t("keys.err.delete"),
       );
     } finally {
       setDeleting(false);
@@ -312,26 +341,27 @@ export function KeyManager({ keys }: { keys: KeyRow[] }) {
     <>
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-[13px] font-semibold tracking-tight">Your keys</h2>
+          <h2 className="text-[13px] font-semibold tracking-tight">
+            {t("keys.heading")}
+          </h2>
           <p className="mt-0.5 text-[12px] text-muted">
-            Limits apply per key: rpm caps requests per minute, quota caps total
-            credits.
+            {t("keys.headingHint")}
           </p>
         </div>
         <Button variant="primary" size="sm" onClick={openCreate}>
           <Plus size={14} />
-          Create key
+          {t("keys.create.cta")}
         </Button>
       </div>
 
       {keys.length === 0 ? (
         <Empty
-          title="No API keys yet"
-          hint="Create a key to authenticate requests. You can set a credit quota and an rpm limit per key."
+          title={t("keys.empty.title")}
+          hint={t("keys.empty.hint")}
           action={
             <Button variant="primary" size="sm" onClick={openCreate}>
               <Plus size={14} />
-              Create key
+              {t("keys.create.cta")}
             </Button>
           }
         />
@@ -339,13 +369,13 @@ export function KeyManager({ keys }: { keys: KeyRow[] }) {
         <TableWrap>
           <thead>
             <tr>
-              <Th>Name</Th>
-              <Th>Key</Th>
-              <Th>Quota</Th>
-              <Th className="text-right">RPM</Th>
-              <Th>Active</Th>
-              <Th>Last used</Th>
-              <Th className="text-right">Actions</Th>
+              <Th>{t("keys.table.name")}</Th>
+              <Th>{t("keys.table.key")}</Th>
+              <Th>{t("keys.table.quota")}</Th>
+              <Th className="text-right">{t("keys.table.rpm")}</Th>
+              <Th>{t("keys.table.active")}</Th>
+              <Th>{t("keys.table.lastUsed")}</Th>
+              <Th className="text-right">{t("keys.table.actions")}</Th>
             </tr>
           </thead>
           <tbody>
@@ -370,6 +400,8 @@ export function KeyManager({ keys }: { keys: KeyRow[] }) {
                     <QuotaMeter
                       used={key.credits_used}
                       limit={key.quota_limit}
+                      t={t}
+                      locale={numLocale}
                     />
                   </Td>
                   <Td className="num text-right text-muted">{key.rpm_limit}</Td>
@@ -382,18 +414,20 @@ export function KeyManager({ keys }: { keys: KeyRow[] }) {
                         onToggle={() => void toggleKey(key)}
                       />
                       <Badge tone={key.is_active ? "ok" : "neutral"}>
-                        {key.is_active ? "active" : "off"}
+                        {key.is_active
+                          ? t("keys.status.active")
+                          : t("keys.status.off")}
                       </Badge>
                     </div>
                   </Td>
                   <Td className="whitespace-nowrap text-[11.5px] text-dim">
-                    {formatWhen(key.last_used_at)}
+                    {formatWhen(key.last_used_at, t, numLocale)}
                   </Td>
                   <Td className="text-right">
                     <Button
                       variant="ghost"
                       size="sm"
-                      aria-label={`Delete ${key.name}`}
+                      aria-label={t("keys.delete.aria", { name: key.name })}
                       onClick={() => openDelete(key)}
                     >
                       <Trash2 size={14} />
@@ -408,18 +442,18 @@ export function KeyManager({ keys }: { keys: KeyRow[] }) {
 
       <Modal
         open={createOpen}
-        title="Create API key"
+        title={t("keys.create.title")}
         onClose={closeCreate}
         width="md"
       >
         <form onSubmit={(event) => void createKey(event)} className="space-y-3">
           <div>
-            <Label htmlFor="key-name">Name</Label>
+            <Label htmlFor="key-name">{t("keys.create.name")}</Label>
             <Input
               id="key-name"
               value={name}
               onChange={(event) => setName(event.target.value)}
-              placeholder="e.g. production-agent"
+              placeholder={t("keys.create.namePlaceholder")}
               maxLength={60}
               autoFocus
             />
@@ -427,27 +461,29 @@ export function KeyManager({ keys }: { keys: KeyRow[] }) {
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <Label htmlFor="key-quota">Quota (credits, optional)</Label>
+              <Label htmlFor="key-quota">{t("keys.create.quota")}</Label>
               <Input
                 id="key-quota"
                 value={quota}
                 onChange={(event) => setQuota(event.target.value)}
-                placeholder="unlimited"
+                placeholder={t("keys.create.quotaPlaceholder")}
                 inputMode="numeric"
               />
               <p className="mt-1 text-[11px] text-dim">
-                1,000,000 credits = $1. Leave blank for no cap.
+                {t("keys.create.quotaHint")}
               </p>
             </div>
             <div>
-              <Label htmlFor="key-rpm">Requests per minute</Label>
+              <Label htmlFor="key-rpm">{t("keys.create.rpm")}</Label>
               <Input
                 id="key-rpm"
                 value={rpm}
                 onChange={(event) => setRpm(event.target.value)}
                 inputMode="numeric"
               />
-              <p className="mt-1 text-[11px] text-dim">1–600, default 30.</p>
+              <p className="mt-1 text-[11px] text-dim">
+                {t("keys.create.rpmHint")}
+              </p>
             </div>
           </div>
 
@@ -465,10 +501,10 @@ export function KeyManager({ keys }: { keys: KeyRow[] }) {
               onClick={closeCreate}
               disabled={creating}
             >
-              Cancel
+              {t("keys.cancel")}
             </Button>
             <Button type="submit" size="sm" variant="primary" loading={creating}>
-              Create key
+              {t("keys.create.submit")}
             </Button>
           </div>
         </form>
@@ -476,14 +512,14 @@ export function KeyManager({ keys }: { keys: KeyRow[] }) {
 
       <Modal
         open={revealed !== null}
-        title="Key created — copy it now"
+        title={t("keys.created.title")}
         onClose={() => setRevealed(null)}
         width="md"
       >
         {revealed && (
           <div className="space-y-3">
             <p className="text-[12.5px] text-muted">
-              Full key for <span className="font-medium text-fg">{revealed.name}</span>:
+              {t("keys.revealed.intro", { name: revealed.name })}
             </p>
             <div className="rounded-lg border border-mint/30 bg-mint/10 p-3">
               <div className="flex items-start gap-2">
@@ -495,10 +531,7 @@ export function KeyManager({ keys }: { keys: KeyRow[] }) {
             </div>
             <div className="flex items-start gap-2 rounded-lg border border-warn/30 bg-warn/10 px-3 py-2 text-[12px] text-warn">
               <ShieldAlert size={14} className="mt-0.5 shrink-0" />
-              <span>
-                This is the only time the full key is shown. Store it now — it
-                cannot be retrieved again after closing this dialog.
-              </span>
+              <span>{t("keys.revealed.warn")}</span>
             </div>
             <div className="flex justify-end">
               <Button
@@ -506,7 +539,7 @@ export function KeyManager({ keys }: { keys: KeyRow[] }) {
                 variant="primary"
                 onClick={() => setRevealed(null)}
               >
-                Done
+                {t("keys.revealed.done")}
               </Button>
             </div>
           </div>
@@ -515,23 +548,19 @@ export function KeyManager({ keys }: { keys: KeyRow[] }) {
 
       <Modal
         open={deleteTarget !== null}
-        title="Delete API key"
+        title={t("keys.delete.title")}
         onClose={closeDelete}
         width="sm"
       >
         {deleteTarget && (
           <div className="space-y-3">
             <p className="text-[12.5px] text-muted">
-              Delete <span className="font-medium text-fg">{deleteTarget.name}</span> (
-              <code className="font-mono text-[11.5px]">
-                {deleteTarget.key_display}
-              </code>
-              )? Requests using it will start failing immediately.
+              {t("keys.delete.body", {
+                name: deleteTarget.name,
+                key: deleteTarget.key_display,
+              })}
             </p>
-            <p className="text-[11.5px] text-dim">
-              Historical usage logs keep their token counts; the key link on
-              those rows is cleared.
-            </p>
+            <p className="text-[11.5px] text-dim">{t("keys.delete.note")}</p>
 
             {deleteError && (
               <div className="rounded-lg border border-bad/30 bg-bad/10 px-3 py-2 text-[12px] text-bad">
@@ -546,7 +575,7 @@ export function KeyManager({ keys }: { keys: KeyRow[] }) {
                 onClick={closeDelete}
                 disabled={deleting}
               >
-                Cancel
+                {t("keys.cancel")}
               </Button>
               <Button
                 size="sm"
@@ -555,7 +584,7 @@ export function KeyManager({ keys }: { keys: KeyRow[] }) {
                 onClick={() => void confirmDelete()}
               >
                 <Trash2 size={14} />
-                Delete key
+                {t("keys.delete.cta")}
               </Button>
             </div>
           </div>

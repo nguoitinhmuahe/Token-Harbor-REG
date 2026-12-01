@@ -7,6 +7,7 @@ import { ArrowRight, Check, ShoppingCart, Wallet } from "lucide-react";
 import type { Product } from "@/lib/types";
 import { formatVnd } from "@/lib/vnd";
 import { useToast } from "@/components/toast";
+import { useI18n } from "@/components/i18n-provider";
 import { Badge, Spinner, cn } from "@/components/ui";
 
 interface PurchaseResponse {
@@ -43,8 +44,8 @@ const CTA_SECONDARY = cn(
   "border border-line bg-panel-2 text-fg hover:border-line-2",
 );
 
-function formatCredits(value: number): string {
-  return value.toLocaleString("vi-VN");
+function formatCredits(value: number, locale: string): string {
+  return value.toLocaleString(locale);
 }
 
 function discountPercent(list: number | null, price: number): number | null {
@@ -60,6 +61,8 @@ export function ProductCard({
 }: ProductCardProps) {
   const router = useRouter();
   const toast = useToast();
+  const { t, locale } = useI18n();
+  const numLocale = locale === "vi" ? "vi-VN" : locale;
   const [buying, setBuying] = useState(false);
 
   const discount = discountPercent(product.list_price_vnd, product.price_vnd);
@@ -82,15 +85,23 @@ export function ProductCard({
         | null;
 
       if (!res.ok || payload?.ok !== true) {
-        toast(payload?.error ?? `Không mua được đơn này (${res.status}).`, true);
+        toast(
+          payload?.error ?? t("product.failed", { status: res.status }),
+          true,
+        );
         return;
       }
 
       const added = payload.credits_added ?? product.credits;
-      toast(`Đã mua ${product.name} · cộng ${formatCredits(added)} credits.`);
+      toast(
+        t("product.bought", {
+          name: product.name,
+          credits: formatCredits(added, numLocale),
+        }),
+      );
       router.refresh();
     } catch {
-      toast("Lỗi mạng — kiểm tra kết nối rồi thử lại.", true);
+      toast(t("product.network"), true);
     } finally {
       setBuying(false);
     }
@@ -150,7 +161,7 @@ export function ProductCard({
             )}
         </div>
         <div className="num mt-1 text-[12px] text-mint">
-          {formatCredits(product.credits)} credits
+          {t("product.credits", { credits: formatCredits(product.credits, numLocale) })}
         </div>
 
         {features.length > 0 && (
@@ -167,17 +178,17 @@ export function ProductCard({
         <div className="mt-4 flex flex-1 flex-col justify-end">
           {!signedIn ? (
             <Link href={LOGIN_HREF} className={CTA_PRIMARY}>
-              Đăng nhập để mua
+              {t("product.signin")}
               <ArrowRight size={14} />
             </Link>
           ) : !canAfford ? (
             <>
               <Link href="/dashboard/wallet" className={CTA_SECONDARY}>
                 <Wallet size={14} />
-                Nạp thêm vào ví
+                {t("product.topup")}
               </Link>
               <p className="mt-1.5 text-center text-[11px] text-dim">
-                Ví còn thiếu {formatVnd(shortfall)}
+                {t("product.short", { amount: formatVnd(shortfall) })}
               </p>
             </>
           ) : (
@@ -192,7 +203,7 @@ export function ProductCard({
               ) : (
                 <ShoppingCart size={14} />
               )}
-              Mua ngay
+              {t("product.buy")}
             </button>
           )}
         </div>

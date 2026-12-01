@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { fullApiKey, readCompletion } from "./request";
 import type { PublicModel } from "@/lib/models";
+import { useI18n } from "@/components/i18n-provider";
 import {
   Badge,
   Button,
@@ -50,10 +51,6 @@ function estimateHistory(messages: ChatMessage[], pending: string): number {
   ) + estimateTokens(pending);
 }
 
-function formatCredits(value: number): string {
-  return value.toLocaleString("en-US");
-}
-
 export interface PlaygroundKey {
   id: string;
   name: string;
@@ -65,12 +62,13 @@ export function Playground({ models, keys, balance }: {
   keys: PlaygroundKey[];
   balance: number;
 }) {
+  const { t } = useI18n();
   const [keyId, setKeyId] = useState(keys[0]?.id ?? "");
   const activeKey = keys.find((entry) => entry.id === keyId) ?? keys[0];
   return (
     <div className="space-y-3">
       <div>
-        <Label htmlFor="playground-active-key">Active API key</Label>
+        <Label htmlFor="playground-active-key">{t("play.key.active")}</Label>
         <Select id="playground-active-key" value={activeKey?.id ?? ""}
           onChange={(event) => setKeyId(event.target.value)}>
           {keys.map((entry) => <option key={entry.id} value={entry.id}>
@@ -91,6 +89,8 @@ function PlaygroundSession({ models, activeKey, balance }: {
 }) {
   const { id: keyId, name: keyName } = activeKey;
   const router = useRouter();
+  const { t, locale } = useI18n();
+  const numLocale = locale === "vi" ? "vi-VN" : locale;
 
   const [model, setModel] = useState(models[0]?.id ?? "");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -216,7 +216,7 @@ function PlaygroundSession({ models, activeKey, balance }: {
     } catch (err) {
       if ((err as { name?: string }).name !== "AbortError") {
         setError(
-          err instanceof Error ? err.message : "Stream failed unexpectedly.",
+          err instanceof Error ? err.message : t("play.streamFailed"),
         );
       }
     } finally {
@@ -254,18 +254,20 @@ function PlaygroundSession({ models, activeKey, balance }: {
     <div className="space-y-3">
       <Card>
         <CardHeader
-          title="Session"
-          hint="Pick a model and confirm the key this page sends with."
+          title={t("play.session.title")}
+          hint={t("play.session.hint")}
           action={
             <Badge tone={balance > 0 ? "ok" : "bad"}>
-              {formatCredits(balance)} credits
+              {t("play.credits", {
+                credits: balance.toLocaleString(numLocale),
+              })}
             </Badge>
           }
         />
 
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
-            <Label htmlFor="playground-model">Model</Label>
+            <Label htmlFor="playground-model">{t("play.model")}</Label>
             <Select
               id="playground-model"
               value={model}
@@ -280,9 +282,11 @@ function PlaygroundSession({ models, activeKey, balance }: {
             </Select>
             {selectedModel && (
               <p className="mt-1 text-[11px] text-dim">
-                {selectedModel.context_window.toLocaleString("en-US")} token
-                context · {selectedModel.price_in_per_mtok} in /{" "}
-                {selectedModel.price_out_per_mtok} out per Mtok
+                {t("play.context", {
+                  tokens: selectedModel.context_window.toLocaleString(numLocale),
+                  in: selectedModel.price_in_per_mtok,
+                  out: selectedModel.price_out_per_mtok,
+                })}
               </p>
             )}
           </div>
@@ -290,14 +294,14 @@ function PlaygroundSession({ models, activeKey, balance }: {
           <div>
             <div className="flex items-center justify-between">
               <Label htmlFor="playground-key" className="mb-1.5">
-                API key · {keyName}
+                {t("play.key.label", { name: keyName })}
               </Label>
               <button
                 type="button"
                 onClick={() => setKeyOpen((value) => !value)}
                 className="mb-1.5 text-[11px] text-muted hover:text-fg"
               >
-                {keyOpen ? "hide" : "replace"}
+                {keyOpen ? t("play.key.hide") : t("play.key.replace")}
               </button>
             </div>
             {keyOpen ? (
@@ -307,7 +311,7 @@ function PlaygroundSession({ models, activeKey, balance }: {
                 value={keyValue}
                 onChange={(event) => updateKey(event.target.value)}
                 className="font-mono text-[11.5px]"
-                placeholder="Paste your full sk-hub- key"
+                placeholder={t("play.key.placeholder")}
                 spellCheck={false}
                 autoComplete="off"
                 disabled={streaming}
@@ -315,18 +319,17 @@ function PlaygroundSession({ models, activeKey, balance }: {
             ) : (
               <div className="flex h-10 items-center rounded-lg border border-line bg-ink px-3">
                 <code className="truncate font-mono text-[11.5px] text-muted">
-                  {keyValue ? "Full key entered (hidden)" : "No full key entered"}
+                  {keyValue ? t("play.key.entered") : t("play.key.none")}
                 </code>
               </div>
             )}
             <p className="mt-1 text-[11px] text-dim">
-              Paste the full secret, not the masked label. It is kept only for this tab.
-              Lost the secret? Create a new key in{" "}
+              {t("play.key.help.before")}{" "}
               <Link
                 href="/dashboard/keys"
                 className="inline-flex items-center gap-0.5 text-muted hover:text-fg"
               >
-                Manage keys
+                {t("play.key.manage")}
                 <ArrowUpRight size={11} />
               </Link>
             </p>
@@ -337,14 +340,20 @@ function PlaygroundSession({ models, activeKey, balance }: {
       <Card className="flex flex-col p-0!">
         <div className="flex items-center justify-between border-b border-line px-4 py-3">
           <h2 className="text-[13px] font-semibold tracking-tight">
-            Conversation
+            {t("play.conversation")}
           </h2>
           <div className="flex items-center gap-2">
             {usage && (
               <span className="num text-[11px] text-dim">
-                {usage.prompt} prompt · {usage.completion} completion ·{" "}
-                {usage.prompt + usage.completion} total
-                {usage.estimated ? " (est.)" : ""} · {usage.credits} credits
+                {t("play.usage", {
+                  prompt: usage.prompt.toLocaleString(numLocale),
+                  completion: usage.completion.toLocaleString(numLocale),
+                  total: (usage.prompt + usage.completion).toLocaleString(numLocale),
+                })}
+                {usage.estimated ? t("play.usageEst") : ""} ·{" "}
+                {t("play.credits", {
+                  credits: usage.credits.toLocaleString(numLocale),
+                })}
               </span>
             )}
             <Button
@@ -354,7 +363,7 @@ function PlaygroundSession({ models, activeKey, balance }: {
               disabled={streaming || messages.length === 0}
             >
               <Eraser size={13} />
-              Clear
+              {t("play.clear")}
             </Button>
           </div>
         </div>
@@ -367,11 +376,10 @@ function PlaygroundSession({ models, activeKey, balance }: {
             <div className="flex h-full min-h-[220px] flex-col items-center justify-center text-center">
               <CornerDownLeft size={18} className="text-dim" />
               <p className="mt-2 text-[12.5px] font-medium">
-                Send a message to start
+                {t("play.start.title")}
               </p>
               <p className="mt-1 max-w-xs text-[11.5px] text-muted">
-                Tokens stream back as they arrive and the charge is recorded
-                when the response completes.
+                {t("play.start.hint")}
               </p>
             </div>
           )}
@@ -389,7 +397,7 @@ function PlaygroundSession({ models, activeKey, balance }: {
                 )}
               >
                 <span className="text-[10.5px] uppercase tracking-wide text-dim">
-                  {isUser ? "you" : "assistant"}
+                  {isUser ? t("play.role.you") : t("play.role.assistant")}
                 </span>
                 <div
                   className={cn(
@@ -426,19 +434,19 @@ function PlaygroundSession({ models, activeKey, balance }: {
                 void send();
               }
             }}
-            placeholder="Ask anything — Enter sends, Shift+Enter adds a line"
+            placeholder={t("play.input.placeholder")}
             rows={3}
             disabled={streaming}
             className="w-full resize-none rounded-lg border border-line bg-ink px-3 py-2 text-[12.5px] text-fg placeholder:text-dim focus:border-mint/60 focus:outline-none focus:ring-2 focus:ring-mint/20 disabled:opacity-60"
           />
           <div className="mt-2 flex items-center justify-between">
             <span className="text-[11px] text-dim">
-              Requests count toward this key&apos;s rpm limit.
+              {t("play.rpmNote")}
             </span>
             {streaming ? (
               <Button variant="secondary" size="sm" onClick={stop}>
                 <Square size={12} />
-                Stop
+                {t("play.stop")}
               </Button>
             ) : (
               <Button
@@ -448,7 +456,7 @@ function PlaygroundSession({ models, activeKey, balance }: {
                 disabled={input.trim().length === 0}
               >
                 <Send size={13} />
-                Send
+                {t("play.send")}
               </Button>
             )}
           </div>

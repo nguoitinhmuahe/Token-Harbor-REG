@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { createBrowserClient } from "@/lib/supabase/client";
+import { LanguageSelect } from "@/components/language-select";
+import { useI18n } from "@/components/i18n-provider";
 
 /**
  * Auth-aware nav that resolves the session in the browser. Keeping the page
@@ -12,6 +14,7 @@ import { createBrowserClient } from "@/lib/supabase/client";
  */
 export function SiteNav() {
   const [signedIn, setSignedIn] = useState(false);
+  const { locale, t } = useI18n();
 
   useEffect(() => {
     const supabase = createBrowserClient();
@@ -41,29 +44,34 @@ export function SiteNav() {
           <span className="brand-name">VxezeRouter</span>
         </Link>
         <nav className="flex items-center gap-1 text-[12.5px] text-muted">
+          <LanguageSelect
+            locale={locale}
+            label={t("common.language")}
+            className="mr-1 hidden sm:inline-flex"
+          />
           <Link href="/status" className="rounded-md px-2.5 py-1.5 hover:bg-panel-2 hover:text-fg">
-            Status
+            {t("nav.status")}
           </Link>
           <Link href="/shop" className="rounded-md px-2.5 py-1.5 hover:bg-panel-2 hover:text-fg">
-            Credits
+            {t("nav.credits")}
           </Link>
           {signedIn ? (
             <Link
               href="/dashboard"
               className="ml-1 rounded-md bg-panel-2 px-3 py-1.5 text-fg hover:bg-line"
             >
-              Dashboard
+              {t("nav.dashboard")}
             </Link>
           ) : (
             <>
               <Link href="/login" className="rounded-md px-2.5 py-1.5 hover:bg-panel-2 hover:text-fg">
-                Sign in
+                {t("nav.signin")}
               </Link>
               <Link
                 href="/signup"
                 className="ml-1 rounded-md bg-mint px-3 py-1.5 font-medium text-mint-ink hover:bg-mint/90"
               >
-                Get keys
+                {t("nav.getKeys")}
               </Link>
             </>
           )}

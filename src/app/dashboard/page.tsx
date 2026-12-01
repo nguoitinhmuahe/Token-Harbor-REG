@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { requireUser } from "@/lib/auth";
 import { usdFromCredits } from "@/lib/models";
+import { getI18n } from "@/lib/i18n/server";
 import { createSupabaseServer } from "@/lib/supabase/ssr";
 import {
   Badge,
@@ -27,10 +28,12 @@ import {
   Th,
 } from "@/components/ui";
 
-export const metadata: Metadata = {
-  title: "Overview",
-  description: "Account balance, request totals and recent gateway activity.",
-};
+export const dynamic = "force-dynamic";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const { t } = await getI18n();
+  return { title: t("shell.overview"), description: t("dash.meterNote") };
+}
 
 interface UsageAggregate {
   requests: number | string | null;
@@ -48,48 +51,15 @@ interface RecentRequest {
   created_at: string;
 }
 
-const QUICK_LINKS = [
-  {
-    href: "/dashboard/quickstart",
-    label: "Connect your first client",
-    hint: "Copy a ready-made OpenAI or Anthropic snippet.",
-    icon: BookOpen,
-  },
-  {
-    href: "/dashboard/keys",
-    label: "Create an API key",
-    hint: "Issue a scoped key with its own rate limit.",
-    icon: KeyRound,
-  },
-  {
-    href: "/dashboard/playground",
-    label: "Open the playground",
-    hint: "Send a test completion against the gateway.",
-    icon: FlaskConical,
-  },
-  {
-    href: "/dashboard/billing",
-    label: "Billing and top-ups",
-    hint: "Review orders and redeem a credit code.",
-    icon: CreditCard,
-  },
-  {
-    href: "/dashboard/wallet",
-    label: "Wallet",
-    hint: "Top up your wallet and review wallet purchases.",
-    icon: Wallet,
-  },
-] as const;
-
 function toNumber(value: number | string | null | undefined): number {
   const parsed = Number(value ?? 0);
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-function formatWhen(value: string): string {
+function formatWhen(value: string, locale: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  const stamp = new Intl.DateTimeFormat("en-US", {
+  const stamp = new Intl.DateTimeFormat(locale, {
     month: "short",
     day: "2-digit",
     hour: "2-digit",
@@ -109,6 +79,41 @@ function statusTone(code: number): "ok" | "warn" | "bad" {
 export default async function DashboardOverviewPage() {
   const { userId, profile } = await requireUser();
   const supabase = await createSupabaseServer();
+  const { t, locale } = await getI18n();
+  const numLocale = locale === "vi" ? "vi-VN" : locale;
+
+  const quickLinks = [
+    {
+      href: "/dashboard/quickstart",
+      label: t("dash.quick.connect.label"),
+      hint: t("dash.quick.connect.hint"),
+      icon: BookOpen,
+    },
+    {
+      href: "/dashboard/keys",
+      label: t("dash.quick.createKey.label"),
+      hint: t("dash.quick.createKey.hint"),
+      icon: KeyRound,
+    },
+    {
+      href: "/dashboard/playground",
+      label: t("dash.quick.playground.label"),
+      hint: t("dash.quick.playground.hint"),
+      icon: FlaskConical,
+    },
+    {
+      href: "/dashboard/billing",
+      label: t("dash.quick.billing.label"),
+      hint: t("dash.quick.billing.hint"),
+      icon: CreditCard,
+    },
+    {
+      href: "/dashboard/wallet",
+      label: t("dash.quick.wallet.label"),
+      hint: t("dash.quick.wallet.hint"),
+      icon: Wallet,
+    },
+  ];
 
   const [aggregateResult, recentResult] = await Promise.all([
     supabase.rpc("usage_stats", { p_user: userId, p_since: null }),
@@ -141,11 +146,10 @@ export default async function DashboardOverviewPage() {
             <TriangleAlert size={16} className="mt-0.5 shrink-0 text-warn" />
             <div>
               <p className="text-[13px] font-medium text-warn">
-                Your balance is empty
+                {t("dash.emptyBalance.title")}
               </p>
               <p className="mt-0.5 text-[12px] text-muted">
-                Gateway calls will fail until you top up credits. Redeem a code
-                or buy a package to keep requests flowing.
+                {t("dash.emptyBalance.body")}
               </p>
             </div>
           </div>
@@ -153,12 +157,12 @@ export default async function DashboardOverviewPage() {
             <Link href="/dashboard/wallet" className="inline-flex">
               <Button variant="secondary" size="sm">
                 <Wallet size={14} />
-                Nạp ví
+                {t("dash.emptyBalance.topup")}
               </Button>
             </Link>
             <Link href="/shop" className="inline-flex">
               <Button variant="primary" size="sm">
-                Buy credits
+                {t("dash.emptyBalance.buy")}
                 <ArrowRight size={14} />
               </Button>
             </Link>
@@ -168,51 +172,51 @@ export default async function DashboardOverviewPage() {
 
       {queryError && (
         <Card className="border-bad/30 bg-bad/10 text-[12.5px] text-bad">
-          Could not load activity: {queryError.message}
+          {t("dash.loadError")} {queryError.message}
         </Card>
       )}
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <Stat
-          label="Balance"
+          label={t("dash.stat.balance")}
           value={usdFromCredits(balance)}
-          hint={`${balance.toLocaleString("en-US")} credits`}
+          hint={t("dash.stat.balanceHint", { credits: balance.toLocaleString(numLocale) })}
           tone={balance === 0 ? "bad" : "ok"}
         />
         <Stat
-          label="Total requests"
-          value={totalRequests.toLocaleString("en-US")}
-          hint="all-time gateway calls"
+          label={t("dash.stat.requests")}
+          value={totalRequests.toLocaleString(numLocale)}
+          hint={t("dash.stat.requestsHint")}
         />
         <Stat
-          label="Total tokens"
-          value={totalTokens.toLocaleString("en-US")}
-          hint="prompt plus completion"
+          label={t("dash.stat.tokens")}
+          value={totalTokens.toLocaleString(numLocale)}
+          hint={t("dash.stat.tokensHint")}
         />
       </div>
 
       <Card>
         <CardHeader
-          title="Recent requests"
-          hint="Your five latest gateway calls."
+          title={t("dash.recent.title")}
+          hint={t("dash.recent.hint")}
           action={
             <Link
               href="/dashboard/usage"
               className="inline-flex items-center gap-1 text-[12px] text-muted hover:text-fg"
             >
-              View all
+              {t("dash.recent.viewAll")}
               <ArrowUpRight size={13} />
             </Link>
           }
         />
         {recent.length === 0 ? (
           <Empty
-            title="No requests yet"
-            hint="Send your first completion from the playground or wire an SDK into the gateway."
+            title={t("dash.recent.empty.title")}
+            hint={t("dash.recent.empty.hint")}
             action={
               <Link href="/dashboard/quickstart" className="inline-flex">
                 <Button variant="primary" size="sm">
-                  Read quick start
+                  {t("dash.recent.empty.action")}
                 </Button>
               </Link>
             }
@@ -221,25 +225,25 @@ export default async function DashboardOverviewPage() {
           <TableWrap>
             <thead>
               <tr>
-                <Th>When</Th>
-                <Th>Model</Th>
-                <Th className="text-right">Tokens</Th>
-                <Th className="text-right">Credits</Th>
-                <Th>Status</Th>
+                <Th>{t("dash.table.when")}</Th>
+                <Th>{t("dash.table.model")}</Th>
+                <Th className="text-right">{t("dash.table.tokens")}</Th>
+                <Th className="text-right">{t("dash.table.credits")}</Th>
+                <Th>{t("dash.table.status")}</Th>
               </tr>
             </thead>
             <tbody>
               {recent.map((row) => (
                 <tr key={row.id} className="hover:bg-panel-2/60">
                   <Td className="whitespace-nowrap text-muted">
-                    {formatWhen(row.created_at)}
+                    {formatWhen(row.created_at, numLocale)}
                   </Td>
                   <Td className="font-mono text-[12px]">{row.model}</Td>
                   <Td className="num text-right">
-                    {row.total_tokens.toLocaleString("en-US")}
+                    {row.total_tokens.toLocaleString(numLocale)}
                   </Td>
                   <Td className="num text-right text-muted">
-                    {row.credits_charged.toLocaleString("en-US")}
+                    {row.credits_charged.toLocaleString(numLocale)}
                   </Td>
                   <Td>
                     <Badge tone={statusTone(row.status_code)}>
@@ -255,11 +259,11 @@ export default async function DashboardOverviewPage() {
 
       <Card>
         <CardHeader
-          title="Quick links"
-          hint="Common tasks to get productive fast."
+          title={t("dash.quick.title")}
+          hint={t("dash.quick.hint")}
         />
         <div className="grid gap-2 sm:grid-cols-2">
-          {QUICK_LINKS.map((link) => {
+          {quickLinks.map((link) => {
             const Icon = link.icon;
             return (
               <Link
@@ -290,17 +294,16 @@ export default async function DashboardOverviewPage() {
             <ShieldCheck size={16} className="mt-0.5 shrink-0 text-violet" />
             <div>
               <p className="text-[13px] font-medium text-violet">
-                Operator controls
+                {t("dash.admin.title")}
               </p>
               <p className="mt-0.5 text-[12px] text-muted">
-                Approve orders, manage upstream keys, codes and users in the
-                admin console.
+                {t("dash.admin.body")}
               </p>
             </div>
           </div>
           <Link href="/admin" className="inline-flex shrink-0">
             <Button variant="secondary" size="sm">
-              Open admin
+              {t("dash.admin.open")}
               <ArrowRight size={14} />
             </Button>
           </Link>
@@ -309,7 +312,7 @@ export default async function DashboardOverviewPage() {
 
       <div className="flex items-center gap-2 text-[11.5px] text-dim">
         <BarChart3 size={13} />
-        Usage is metered per token and charged against your credit balance.
+        {t("dash.meterNote")}
       </div>
     </div>
   );

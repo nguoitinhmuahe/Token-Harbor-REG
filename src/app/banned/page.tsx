@@ -2,13 +2,18 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { ShieldAlert } from "lucide-react";
 import { Button, Card } from "@/components/ui";
+import { getI18n } from "@/lib/i18n/server";
 
-export const metadata: Metadata = {
-  title: "Account suspended",
-  description: "This account has been suspended. Top up credits to resume access.",
-};
+export const dynamic = "force-dynamic";
 
-export default function BannedPage() {
+export async function generateMetadata(): Promise<Metadata> {
+  const { t } = await getI18n();
+  return { title: t("banned.title"), description: t("banned.body") };
+}
+
+export default async function BannedPage() {
+  const { t } = await getI18n();
+
   return (
     <main className="grid min-h-dvh place-items-center bg-ink px-4">
       <Card className="w-full max-w-sm p-8 text-center">
@@ -16,15 +21,11 @@ export default function BannedPage() {
           <ShieldAlert size={20} />
         </div>
         <h1 className="mt-4 text-[15px] font-semibold tracking-tight">
-          Account suspended
+          {t("banned.title")}
         </h1>
-        <p className="mt-1.5 text-[12.5px] text-muted">
-          This account is currently banned from the gateway. Top up a credit
-          package to restore access, or contact the operator if the suspension
-          was unexpected.
-        </p>
+        <p className="mt-1.5 text-[12.5px] text-muted">{t("banned.body")}</p>
         <Link href="/shop" className="mt-5 inline-flex">
-          <Button variant="primary">Buy credits</Button>
+          <Button variant="primary">{t("banned.cta")}</Button>
         </Link>
       </Card>
     </main>

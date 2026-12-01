@@ -3,20 +3,21 @@ import Link from "next/link";
 import { KeyRound, TriangleAlert } from "lucide-react";
 import { requireUser } from "@/lib/auth";
 import { publicModels } from "@/lib/models";
+import { getI18n } from "@/lib/i18n/server";
 import { createSupabaseServer } from "@/lib/supabase/ssr";
 import { Button, Card, Empty } from "@/components/ui";
 import { Playground, type PlaygroundKey } from "./playground";
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: "Playground",
-  description:
-    "Send streamed chat completions through the gateway with one of your own keys.",
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const { t } = await getI18n();
+  return { title: t("shell.playground"), description: t("play.session.hint") };
+}
 
 export default async function PlaygroundPage() {
   const { userId, profile } = await requireUser();
+  const { t } = await getI18n();
   const supabase = await createSupabaseServer();
 
   const [keyResult, models] = await Promise.all([
@@ -35,10 +36,9 @@ export default async function PlaygroundPage() {
   return (
     <div className="space-y-4">
       <p className="text-[12.5px] text-muted">
-        Messages stream from{" "}
-        <code className="font-mono text-dim">/v1/chat/completions</code> using
-        your own key. Usage is metered against your balance exactly like a real
-        client.
+        {t("play.intro.before")}{" "}
+        <code className="font-mono text-dim">/v1/chat/completions</code>{" "}
+        {t("play.intro.after")}
       </p>
 
       {profile.balance_credits <= 0 && (
@@ -47,34 +47,33 @@ export default async function PlaygroundPage() {
             <TriangleAlert size={16} className="mt-0.5 shrink-0 text-warn" />
             <div>
               <p className="text-[13px] font-medium text-warn">
-                Your balance is empty
+                {t("play.emptyBalance.title")}
               </p>
               <p className="mt-0.5 text-[12px] text-muted">
-                The gateway rejects requests until credits are added. The
-                playground will return a 402.
+                {t("play.emptyBalance.body")}
               </p>
             </div>
           </div>
           <Link href="/shop" className="inline-flex shrink-0">
             <Button variant="primary" size="sm">
-              Buy credits
+              {t("play.buyCredits")}
             </Button>
           </Link>
         </Card>
       )}
 
       {keyResult.error ? (
-        <Card><p role="alert">Could not load API keys. Please refresh and try again.</p></Card>
+        <Card><p role="alert">{t("play.loadError")}</p></Card>
       ) : keys.length === 0 ? (
         <Card>
           <Empty
-            title="No active API key"
-            hint="The playground authenticates with a real key, so create one before sending a message."
+            title={t("play.emptyKey.title")}
+            hint={t("play.emptyKey.hint")}
             action={
               <Link href="/dashboard/keys" className="inline-flex">
                 <Button variant="primary" size="sm">
                   <KeyRound size={14} />
-                  Create an API key
+                  {t("play.createKey")}
                 </Button>
               </Link>
             }
@@ -83,8 +82,8 @@ export default async function PlaygroundPage() {
       ) : models.length === 0 ? (
         <Card>
           <Empty
-            title="No models available"
-            hint="The operator has not enabled any models yet. Try again once a model is published."
+            title={t("play.emptyModels.title")}
+            hint={t("play.emptyModels.hint")}
           />
         </Card>
       ) : (

@@ -9,17 +9,20 @@ import {
 } from "lucide-react";
 import { publicModels, type PublicModel } from "@/lib/models";
 import { createServiceClient } from "@/lib/supabase/server";
+import { getI18n } from "@/lib/i18n/server";
 import { SiteNav } from "@/components/site-nav";
 import { Badge, Card, Empty, Stat } from "@/components/ui";
 
-export const revalidate = 60;
+export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: "Status",
-  description:
-    "Live gateway health: 24-hour success rate, average latency and the models currently served.",
-  other: { refresh: "60" },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const { t } = await getI18n();
+  return {
+    title: t("status.title"),
+    description: t("status.healthy"),
+    other: { refresh: "60" },
+  };
+}
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 const SUCCESS_TARGET = 0.95;
@@ -47,12 +50,12 @@ function formatPrice(creditsPerMtok: number): string {
   return usd >= 0.01 ? `$${usd.toFixed(2)}` : `$${usd.toFixed(4)}`;
 }
 
-function formatCount(value: number): string {
-  return value.toLocaleString("en-US");
+function formatCount(value: number, locale: string): string {
+  return value.toLocaleString(locale);
 }
 
-function formatGeneratedAt(date: Date): string {
-  return date.toLocaleString("en-US", {
+function formatGeneratedAt(date: Date, locale: string): string {
+  return date.toLocaleString(locale, {
     timeZone: "UTC",
     month: "short",
     day: "2-digit",
@@ -67,6 +70,8 @@ export default async function StatusPage() {
   const since = new Date(Date.now() - WINDOW_MS).toISOString();
   const generatedAt = new Date();
   const db = createServiceClient();
+  const { t, locale } = await getI18n();
+  const numLocale = locale === "vi" ? "vi-VN" : locale;
 
   const [statsResult, models] = await Promise.all([
       db.rpc("usage_stats", { p_user: null, p_since: since }),
@@ -90,16 +95,15 @@ export default async function StatusPage() {
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <h1 className="text-2xl font-semibold tracking-tight md:text-3xl">
-              Platform status
+              {t("status.title")}
             </h1>
             <p className="mt-1 text-[13px] text-muted">
-              Gateway health for the trailing 24 hours. Refreshes automatically
-              every {REFRESH_SECONDS} seconds.
+              {t("status.subtitle", { seconds: REFRESH_SECONDS })}
             </p>
           </div>
           <Badge tone="neutral" className="gap-1.5 px-2.5 py-1">
             <Clock3 size={12} />
-            updated {formatGeneratedAt(generatedAt)} UTC
+            {t("status.updated", { time: formatGeneratedAt(generatedAt, numLocale) })}
           </Badge>
         </div>
 
@@ -133,14 +137,14 @@ export default async function StatusPage() {
                       : "text-2xl font-semibold tracking-tight text-warn md:text-3xl"
                   }
                 >
-                  {operational ? "Operational" : "Degraded"}
+                  {operational ? t("status.operational") : t("status.degraded")}
                 </div>
                 <p className="mt-1 text-[12.5px] text-muted">
                   {operational
-                    ? "All gateway endpoints are answering within the success target."
-                    : `Success rate is below the ${Math.round(
-                        SUCCESS_TARGET * 100,
-                      )}% target or telemetry is unavailable.`}
+                    ? t("status.healthy")
+                    : t("status.unhealthy", {
+                        target: Math.round(SUCCESS_TARGET * 100),
+                      })}
                 </p>
               </div>
             </div>
@@ -155,32 +159,32 @@ export default async function StatusPage() {
                     : "size-1.5 rounded-full bg-warn"
                 }
               />
-              {operational ? "no incident" : "investigating"}
+              {operational ? t("status.incident.none") : t("status.incident.some")}
             </Badge>
           </div>
         </Card>
 
         <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Stat
-            label="24h success rate"
+            label={t("status.card.success")}
             value={`${successPct.toFixed(1)}%`}
-            hint={`target ≥ ${Math.round(SUCCESS_TARGET * 100)}%`}
+            hint={t("status.target", { target: Math.round(SUCCESS_TARGET * 100) })}
             tone={successRate >= SUCCESS_TARGET ? "ok" : "warn"}
           />
           <Stat
-            label="Avg latency"
-            value={avgLatency > 0 ? `${formatCount(avgLatency)} ms` : "—"}
-            hint="across all endpoints"
+            label={t("status.card.latency")}
+            value={avgLatency > 0 ? `${formatCount(avgLatency, numLocale)} ms` : "—"}
+            hint={t("status.card.latencyHint")}
           />
           <Stat
-            label="Requests · 24h"
-            value={formatCount(total)}
-            hint="all customers"
+            label={t("status.card.requests")}
+            value={formatCount(total, numLocale)}
+            hint={t("status.card.requestsHint")}
           />
           <Stat
-            label="Active models"
-            value={formatCount(models.length)}
-            hint="routable right now"
+            label={t("status.card.models")}
+            value={formatCount(models.length, numLocale)}
+            hint={t("status.card.modelsHint")}
             tone={models.length > 0 ? "default" : "warn"}
           />
         </div>
@@ -192,18 +196,18 @@ export default async function StatusPage() {
             </span>
             <div>
               <h2 className="text-[13px] font-semibold tracking-tight">
-                Active model catalog
+                {t("status.catalog.title")}
               </h2>
               <p className="text-[12px] text-muted">
-                Models the gateway will route requests to.
+                {t("status.catalog.lede")}
               </p>
             </div>
           </div>
 
           {models.length === 0 ? (
             <Empty
-              title="No models are active"
-              hint="The operator has not published any models. Requests will fail until one is enabled."
+              title={t("status.empty.title")}
+              hint={t("status.empty.hint")}
             />
           ) : (
             <ul className="divide-y divide-line overflow-hidden rounded-lg border border-line">
@@ -223,17 +227,19 @@ export default async function StatusPage() {
                     </div>
                     <p className="mt-0.5 flex items-center gap-1.5 text-[11.5px] text-muted">
                       <Activity size={12} className="text-dim" />
-                      {formatContext(model.context_window)} context
+                      {t("status.context", {
+                        count: formatContext(model.context_window),
+                      })}
                     </p>
                   </div>
                   <div className="flex items-center gap-4 text-[12px]">
                     <span className="num text-mint">
-                      {formatPrice(model.price_in_per_mtok)} in
+                      {formatPrice(model.price_in_per_mtok)} {t("status.in")}
                     </span>
                     <span className="num text-violet">
-                      {formatPrice(model.price_out_per_mtok)} out
+                      {formatPrice(model.price_out_per_mtok)} {t("status.out")}
                     </span>
-                    <Badge tone="ok">live</Badge>
+                    <Badge tone="ok">{t("status.live")}</Badge>
                   </div>
                 </li>
               ))}
@@ -244,12 +250,12 @@ export default async function StatusPage() {
         <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-[11.5px] text-dim">
           <span className="flex items-center gap-1.5">
             <Timer size={12} />
-            window: trailing 24 hours
+            {t("status.window")}
           </span>
-          <span>{`prices are USD per 1M tokens; 1,000,000 credits = $1`}</span>
+          <span>{t("status.priceNote")}</span>
           <span className="flex items-center gap-1.5">
             <Clock3 size={12} />
-            auto-refresh: {REFRESH_SECONDS}s
+            {t("status.autoRefresh", { seconds: REFRESH_SECONDS })}
           </span>
         </div>
       </main>

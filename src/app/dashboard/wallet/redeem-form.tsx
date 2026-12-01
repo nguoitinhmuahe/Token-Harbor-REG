@@ -6,6 +6,7 @@ import { Gift } from "lucide-react";
 import { Button, Input, Label } from "@/components/ui";
 import { formatVnd } from "@/lib/vnd";
 import { useToast } from "@/components/toast";
+import { useI18n } from "@/components/i18n-provider";
 
 interface RedeemResponse {
   ok?: boolean;
@@ -19,6 +20,8 @@ const MAX_CODE = 64;
 export function RedeemForm() {
   const router = useRouter();
   const toast = useToast();
+  const { t, locale } = useI18n();
+  const numLocale = locale === "vi" ? "vi-VN" : locale;
 
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -31,7 +34,7 @@ export function RedeemForm() {
 
       const trimmed = code.trim();
       if (!trimmed) {
-        setError("Nhập mã nạp tiền của bạn.");
+        setError(t("billing.codeRequired"));
         return;
       }
 
@@ -49,34 +52,36 @@ export function RedeemForm() {
           .catch(() => null)) as RedeemResponse | null;
 
         if (!response.ok || payload?.ok !== true) {
-          setError(
-            payload?.error ?? `Không đổi được mã (${response.status}).`,
-          );
+          setError(payload?.error ?? t("billing.redeem.err", { status: response.status }));
           return;
         }
 
         const balance =
           typeof payload.balance === "number" ? payload.balance : null;
         toast(
-          balance !== null
-            ? `Nhập mã thành công — ${payload?.kind === "wallet" ? `ví: ${formatVnd(balance)}` : `credits: ${balance.toLocaleString("vi-VN")}`}`
-            : "Nhập mã thành công.",
+          balance === null
+            ? t("wallet.redeem.ok")
+            : payload?.kind === "wallet"
+              ? t("wallet.redeem.okWallet", { amount: formatVnd(balance) })
+              : t("wallet.redeem.okCredits", {
+                  amount: balance.toLocaleString(numLocale),
+                }),
         );
         setCode("");
         router.refresh();
       } catch {
-        setError("Lỗi mạng — kiểm tra kết nối rồi thử lại.");
+        setError(t("billing.network"));
       } finally {
         setBusy(false);
       }
     },
-    [busy, code, router, toast],
+    [busy, code, router, toast, t, numLocale],
   );
 
   return (
     <form onSubmit={(event) => void submit(event)} className="space-y-3">
       <div>
-        <Label htmlFor="wallet-code">Mã nạp tiền</Label>
+        <Label htmlFor="wallet-code">{t("wallet.redeem.codeLabel")}</Label>
         <Input
           id="wallet-code"
           value={code}
@@ -88,7 +93,7 @@ export function RedeemForm() {
           autoCapitalize="characters"
         />
         <p className="mt-1 text-[11px] text-dim">
-          Mã không phân biệt hoa thường. Mã ví cộng VND; mã credits cộng credit sử dụng API.
+          {t("wallet.redeem.codeHint")}
         </p>
       </div>
 
@@ -103,7 +108,7 @@ export function RedeemForm() {
 
       <Button type="submit" variant="primary" loading={busy}>
         <Gift size={14} />
-        Nhập mã
+        {t("wallet.redeem.submit")}
       </Button>
     </form>
   );

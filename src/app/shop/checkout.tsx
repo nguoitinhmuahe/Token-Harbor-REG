@@ -16,6 +16,7 @@ import {
 import { createBrowserClient } from "@/lib/supabase/client";
 import { formatVnd } from "@/lib/vnd";
 import { packageById } from "@/lib/packages";
+import { useI18n } from "@/components/i18n-provider";
 import {
   Badge,
   Button,
@@ -61,8 +62,8 @@ export interface CheckoutProps {
   returnTo?: string;
 }
 
-function formatCredits(credits: number): string {
-  return credits.toLocaleString("en-US");
+function formatCredits(credits: number, locale: string): string {
+  return credits.toLocaleString(locale);
 }
 
 function formatUsd(credits: number): string {
@@ -78,6 +79,8 @@ export function Checkout({
   returnTo = "/shop",
 }: CheckoutProps) {
   const router = useRouter();
+  const { t, locale } = useI18n();
+  const numLocale = locale === "vi" ? "vi-VN" : locale;
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<Tab>("manual");
   const [auth, setAuth] = useState<AuthState>("loading");
@@ -161,7 +164,7 @@ export function Checkout({
 
     const reference = txRef.trim();
     if (!reference) {
-      setError("Enter the transaction reference from your transfer.");
+      setError(t("checkout.err.ref"));
       return;
     }
 
@@ -183,7 +186,7 @@ export function Checkout({
         .catch(() => null)) as OrderApiResponse | null;
 
       if (!res.ok || payload?.ok !== true) {
-        setError(payload?.error ?? `Could not submit the order (${res.status}).`);
+        setError(payload?.error ?? t("checkout.err.order", { status: res.status }));
         return;
       }
 
@@ -191,7 +194,7 @@ export function Checkout({
       setTxRef("");
       router.refresh();
     } catch {
-      setError("Network error — check your connection and try again.");
+      setError(t("checkout.err.network"));
     } finally {
       setSubmitting(false);
     }
@@ -203,7 +206,7 @@ export function Checkout({
 
     const trimmed = code.trim();
     if (!trimmed) {
-      setRedeemError("Enter a gift code.");
+      setRedeemError(t("checkout.err.code"));
       return;
     }
 
@@ -221,7 +224,9 @@ export function Checkout({
         .catch(() => null)) as RedeemApiResponse | null;
 
       if (!res.ok || payload?.ok !== true) {
-        setRedeemError(payload?.error ?? `Could not redeem the code (${res.status}).`);
+        setRedeemError(
+            payload?.error ?? t("checkout.err.redeem", { status: res.status }),
+          );
         return;
       }
 
@@ -232,7 +237,7 @@ export function Checkout({
       setCode("");
       router.refresh();
     } catch {
-      setRedeemError("Network error — check your connection and try again.");
+      setRedeemError(t("checkout.err.network"));
     } finally {
       setRedeeming(false);
     }
@@ -249,19 +254,19 @@ export function Checkout({
         className={className}
         onClick={() => setOpen(true)}
       >
-        {label ?? (pack ? `Buy ${pack.name}` : "Buy credits")}
+        {label ?? (pack ? t("checkout.buy", { name: pack.name }) : t("checkout.buyCredits"))}
       </Button>
 
       <Modal
         open={open}
         onClose={close}
-        title={pack ? `Buy ${pack.name}` : "Buy credits"}
+        title={pack ? t("checkout.buy", { name: pack.name }) : t("checkout.buyCredits")}
         width="md"
       >
         {auth === "loading" && (
           <div className="flex items-center justify-center gap-2 py-10 text-[12.5px] text-muted">
             <Loader2 size={15} className="animate-spin" />
-            Checking your session…
+            {t("checkout.checking")}
           </div>
         )}
 
@@ -271,22 +276,21 @@ export function Checkout({
               <ShieldCheck size={20} />
             </span>
             <h3 className="mt-3 text-[14px] font-semibold">
-              Sign in to continue
+              {t("checkout.signInTitle")}
             </h3>
             <p className="mx-auto mt-1 max-w-xs text-[12.5px] text-muted">
-              Orders and gift codes are tied to your account, so you need a
-              session before paying.
+              {t("checkout.signInBody")}
             </p>
             <Link href={loginHref} className="mt-4 inline-flex">
               <Button type="button" variant="primary">
-                Sign in
+                {t("checkout.signIn")}
                 <ArrowRight size={14} />
               </Button>
             </Link>
             <p className="mt-3 text-[11.5px] text-dim">
-              No account yet?{" "}
+              {t("shop.guest.question")}{" "}
               <Link href="/signup" className="text-mint hover:underline">
-                Create one
+                {t("shop.guest.signup")}
               </Link>
             </p>
           </div>
@@ -297,10 +301,14 @@ export function Checkout({
             <div className="mb-4 flex items-center justify-between rounded-lg border border-line bg-panel-2 px-3 py-2.5">
               <div>
                 <div className="text-[12.5px] font-medium">
-                  {pack?.name ?? "Credit package"}
+                  {pack?.name ?? t("checkout.package")}
                 </div>
                 <div className="num text-[11.5px] text-muted">
-                  {pack ? formatCredits(pack.credits) : "—"} credits
+                  {pack
+                    ? t("checkout.credits", {
+                        credits: formatCredits(pack.credits, numLocale),
+                      })
+                    : t("checkout.credits", { credits: "—" })}
                 </div>
               </div>
               <div className="num text-[15px] font-semibold">
@@ -313,8 +321,8 @@ export function Checkout({
               onChange={setTab}
               className="mb-4 w-full"
               items={[
-                { value: "manual", label: "Manual payment" },
-                { value: "redeem", label: "Redeem gift code" },
+                { value: "manual", label: t("checkout.tab.manual") },
+                { value: "redeem", label: t("checkout.tab.redeem") },
               ]}
             />
 
@@ -327,29 +335,33 @@ export function Checkout({
                       className="mx-auto text-ok"
                     />
                     <h3 className="mt-2 text-[13.5px] font-semibold">
-                      Order submitted
+                      {t("checkout.order.title")}
                     </h3>
                     <p className="mt-1 text-[12px] text-muted">
-                      {order.package_name ?? pack?.name ?? "Package"} ·{" "}
-                      {formatCredits(order.credits ?? pack?.credits ?? 0)}{" "}
-                      credits will land once the operator approves it.
+                      {t("checkout.order.land", {
+                        name: order.package_name ?? pack?.name ?? t("checkout.package"),
+                        credits: formatCredits(
+                          order.credits ?? pack?.credits ?? 0,
+                          numLocale,
+                        ),
+                      })}
                     </p>
                     {order.id && (
                       <p className="mt-2 font-mono text-[11px] text-dim">
-                        order {order.id}
+                        {t("checkout.order.ref", { id: order.id })}
                       </p>
                     )}
                     <Badge tone="warn" className="mt-2">
-                      pending review
+                      {t("checkout.order.pending")}
                     </Badge>
                     <div className="mt-4 flex items-center justify-center gap-2">
                       <Button type="button" variant="secondary" onClick={close}>
-                        Close
+                        {t("common.close")}
                       </Button>
                       <Link href="/dashboard">
                         <Button type="button" variant="primary">
                           <ReceiptText size={14} />
-                          My orders
+                          {t("checkout.myOrders")}
                         </Button>
                       </Link>
                     </div>
@@ -359,7 +371,7 @@ export function Checkout({
                     {settingsLoading ? (
                       <div className="flex items-center justify-center gap-2 rounded-lg border border-dashed border-line py-8 text-[12px] text-muted">
                         <Loader2 size={14} className="animate-spin" />
-                        Loading payment details…
+                        {t("checkout.loadingPay")}
                       </div>
                     ) : (
                       <>
@@ -368,14 +380,14 @@ export function Checkout({
                             {/* eslint-disable-next-line @next/next/no-img-element */}
                             <img
                               src={qrUrl}
-                              alt="Payment QR code"
+                              alt={t("checkout.qrAlt")}
                               className="mx-auto max-h-56 w-auto rounded"
                             />
                           </div>
                         ) : (
                           <div className="flex items-center gap-2 rounded-lg border border-dashed border-line px-3 py-2.5 text-[11.5px] text-muted">
                             <QrCode size={14} className="shrink-0 text-dim" />
-                            No QR code uploaded — use the instructions below.
+                            {t("checkout.noQr")}
                           </div>
                         )}
 
@@ -389,7 +401,7 @@ export function Checkout({
 
                     <div>
                       <Label htmlFor={`method-${packageId}`}>
-                        Payment method
+                        {t("checkout.method")}
                       </Label>
                       <Select
                         id={`method-${packageId}`}
@@ -398,27 +410,26 @@ export function Checkout({
                           setMethod(e.target.value === "crypto" ? "crypto" : "bank")
                         }
                       >
-                        <option value="bank">Bank transfer</option>
-                        <option value="crypto">Crypto</option>
+                        <option value="bank">{t("checkout.method.bank")}</option>
+                        <option value="crypto">{t("checkout.method.crypto")}</option>
                       </Select>
                     </div>
 
                     <div>
                       <Label htmlFor={`ref-${packageId}`}>
-                        Transaction reference
+                        {t("checkout.ref")}
                       </Label>
                       <Input
                         id={`ref-${packageId}`}
                         value={txRef}
                         onChange={(e) => setTxRef(e.target.value)}
-                        placeholder="e.g. bank trace id or tx hash"
+                        placeholder={t("checkout.ref.placeholder")}
                         maxLength={120}
                         autoComplete="off"
                         required
                       />
                       <p className="mt-1 text-[11px] text-dim">
-                        Paste the reference from the transfer so it can be
-                        matched. One reference per order.
+                        {t("checkout.ref.hint")}
                       </p>
                     </div>
 
@@ -438,7 +449,7 @@ export function Checkout({
                       loading={submitting}
                       disabled={settingsLoading}
                     >
-                      Submit order
+                      {t("checkout.submit")}
                     </Button>
                   </form>
                 )}
@@ -451,32 +462,43 @@ export function Checkout({
                   <div className="rounded-lg border border-ok/30 bg-ok/[0.06] px-4 py-4 text-center">
                     <Gift size={26} className="mx-auto text-ok" />
                     <h3 className="mt-2 text-[13.5px] font-semibold">
-                      Code redeemed
+                      {t("checkout.redeem.title")}
                     </h3>
                     <p className="mt-1 text-[12px] text-muted">
-                      New balance:{" "}
-                      <span className="num font-medium text-fg">
-                        {redeemedKind === "wallet" ? formatVnd(newBalance) : `${formatCredits(newBalance)} credits`}
-                      </span>{" "}
-                      {redeemedKind === "credits" ? `(${formatUsd(newBalance)})` : "in your wallet"}
+                      {redeemedKind === "wallet" ? (
+                        <span className="num font-medium text-fg">
+                          {t("checkout.redeem.balanceWallet", {
+                            amount: formatVnd(newBalance),
+                          })}
+                        </span>
+                      ) : (
+                        <span className="num font-medium text-fg">
+                          {t("checkout.redeem.balanceCredits", {
+                            credits: formatCredits(newBalance, numLocale),
+                            usd: formatUsd(newBalance),
+                          })}
+                        </span>
+                      )}
                     </p>
                     <div className="mt-4 flex items-center justify-center gap-2">
                       <Button type="button" variant="secondary" onClick={close}>
-                        Close
+                        {t("common.close")}
                       </Button>
                       <Button
                         type="button"
                         variant="primary"
                         onClick={() => setNewBalance(null)}
                       >
-                        Redeem another
+                        {t("checkout.redeem.again")}
                       </Button>
                     </div>
                   </div>
                 ) : (
                   <form onSubmit={submitRedeem} className="space-y-3.5">
                     <div>
-                      <Label htmlFor={`code-${packageId}`}>Gift code</Label>
+                      <Label htmlFor={`code-${packageId}`}>
+                        {t("checkout.redeem.label")}
+                      </Label>
                       <Input
                         id={`code-${packageId}`}
                         value={code}
@@ -489,8 +511,7 @@ export function Checkout({
                         required
                       />
                       <p className="mt-1 text-[11px] text-dim">
-                        Codes are case-insensitive. Wallet codes add VND; credit codes add usage credits
-                        immediately — no approval step.
+                        {t("wallet.redeem.codeHint")}
                       </p>
                     </div>
 
@@ -509,7 +530,7 @@ export function Checkout({
                       className="w-full"
                       loading={redeeming}
                     >
-                      Redeem code
+                      {t("checkout.redeem.cta")}
                     </Button>
                   </form>
                 )}

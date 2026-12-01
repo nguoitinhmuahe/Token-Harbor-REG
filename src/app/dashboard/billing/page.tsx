@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, Gift, ReceiptText, ShoppingBag } from "lucide-react";
 import type { Order, OrderStatus } from "@/lib/types";
+import { useI18n } from "@/components/i18n-provider";
 import {
   Badge,
   Button,
@@ -47,10 +48,10 @@ function parsePage(raw: string | null): number {
   return parsed;
 }
 
-function formatWhen(value: string): string {
+function formatWhen(value: string, locale: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return `${new Intl.DateTimeFormat("en-US", {
+  return `${new Intl.DateTimeFormat(locale, {
     month: "short",
     day: "2-digit",
     hour: "2-digit",
@@ -60,8 +61,8 @@ function formatWhen(value: string): string {
   }).format(date)} UTC`;
 }
 
-function formatCredits(value: number): string {
-  return value.toLocaleString("en-US");
+function formatCredits(value: number, locale: string): string {
+  return value.toLocaleString(locale);
 }
 
 function formatUsd(credits: number): string {
@@ -70,6 +71,8 @@ function formatUsd(credits: number): string {
 
 function BillingContent() {
   const router = useRouter();
+  const { t, locale } = useI18n();
+  const numLocale = locale === "vi" ? "vi-VN" : locale;
   const searchParams = useSearchParams();
   const page = parsePage(searchParams.get("page"));
 
@@ -101,7 +104,7 @@ function BillingContent() {
         if (cancelled) return;
         if (!response.ok || payload?.ok !== true) {
           setListError(
-            payload?.error ?? `Could not load orders (${response.status}).`,
+            payload?.error ?? t("billing.loadError", { status: response.status }),
           );
           setOrders([]);
           return;
@@ -112,7 +115,7 @@ function BillingContent() {
         setTotal(payload.total ?? 0);
       } catch {
         if (!cancelled) {
-          setListError("Network error — check your connection and retry.");
+          setListError(t("billing.network"));
           setOrders([]);
         }
       } finally {
@@ -124,7 +127,7 @@ function BillingContent() {
     return () => {
       cancelled = true;
     };
-  }, [page]);
+  }, [page, t]);
 
   const redeem = useCallback(
     async (event: React.FormEvent<HTMLFormElement>) => {
@@ -133,7 +136,7 @@ function BillingContent() {
 
       const trimmed = code.trim();
       if (!trimmed) {
-        setRedeemError("Enter a gift code.");
+        setRedeemError(t("billing.codeRequired"));
         return;
       }
 
@@ -152,7 +155,7 @@ function BillingContent() {
 
         if (!response.ok || payload?.ok !== true) {
           setRedeemError(
-            payload?.error ?? `Could not redeem the code (${response.status}).`,
+            payload?.error ?? t("billing.redeem.err", { status: response.status }),
           );
           return;
         }
@@ -161,12 +164,12 @@ function BillingContent() {
         setCode("");
         router.refresh();
       } catch {
-        setRedeemError("Network error — check your connection and retry.");
+        setRedeemError(t("billing.network"));
       } finally {
         setRedeeming(false);
       }
     },
-    [code, redeeming, router],
+    [code, redeeming, router, t],
   );
 
   return (
@@ -175,16 +178,15 @@ function BillingContent() {
         <div className="flex items-start gap-2.5">
           <ShoppingBag size={16} className="mt-0.5 shrink-0 text-mint" />
           <div>
-            <p className="text-[13px] font-medium">Need more credits?</p>
+            <p className="text-[13px] font-medium">{t("billing.more.title")}</p>
             <p className="mt-0.5 text-[12px] text-muted">
-              Packages are paid by transfer and credited once the operator
-              approves the order.
+              {t("billing.more.body")}
             </p>
           </div>
         </div>
         <Link href="/shop" className="inline-flex shrink-0">
           <Button variant="primary" size="sm">
-            Buy credits
+            {t("billing.more.cta")}
             <ArrowRight size={13} />
           </Button>
         </Link>
@@ -192,16 +194,18 @@ function BillingContent() {
 
       <Card>
         <CardHeader
-          title="Redeem a code"
-          hint="Gift codes add credits immediately — no approval step."
+          title={t("billing.redeem.title")}
+          hint={t("billing.redeem.hint")}
         />
         {newBalance !== null ? (
           <div className="rounded-lg border border-ok/30 bg-ok/[0.06] px-4 py-4 text-center">
             <Gift size={24} className="mx-auto text-ok" />
-            <p className="mt-2 text-[13px] font-medium">Code redeemed</p>
+            <p className="mt-2 text-[13px] font-medium">{t("billing.redeemed")}</p>
             <p className="num mt-1 text-[12px] text-muted">
-              New balance: {formatCredits(newBalance)} credits (
-              {formatUsd(newBalance)})
+              {t("billing.newBalance", {
+                credits: formatCredits(newBalance, numLocale),
+                usd: formatUsd(newBalance),
+              })}
             </p>
             <Button
               type="button"
@@ -210,13 +214,13 @@ function BillingContent() {
               className="mt-3"
               onClick={() => setNewBalance(null)}
             >
-              Redeem another
+              {t("billing.redeemAnother")}
             </Button>
           </div>
         ) : (
           <form onSubmit={(event) => void redeem(event)} className="flex flex-col gap-2 sm:flex-row sm:items-end">
             <div className="flex-1">
-              <Label htmlFor="redeem-code">Gift code</Label>
+              <Label htmlFor="redeem-code">{t("billing.redeem.label")}</Label>
               <Input
                 id="redeem-code"
                 value={code}
@@ -234,7 +238,7 @@ function BillingContent() {
               loading={redeeming}
               className="sm:w-auto"
             >
-              Redeem
+              {t("billing.redeem.cta")}
             </Button>
           </form>
         )}
@@ -250,11 +254,15 @@ function BillingContent() {
 
       <Card>
         <CardHeader
-          title="Your orders"
+          title={t("billing.orders.title")}
           hint={
             total > 0
-              ? `${total.toLocaleString("en-US")} order${total === 1 ? "" : "s"} total`
-              : "Top-ups you have submitted."
+              ? total === 1
+                ? t("billing.orders.countOne")
+                : t("billing.orders.count", {
+                    total: total.toLocaleString(numLocale),
+                  })
+              : t("billing.orders.hint")
           }
           action={
             <Link
@@ -262,7 +270,7 @@ function BillingContent() {
               className="inline-flex items-center gap-1 text-[12px] text-muted hover:text-fg"
             >
               <ShoppingBag size={13} />
-              Shop
+              {t("billing.shop")}
             </Link>
           }
         />
@@ -276,17 +284,17 @@ function BillingContent() {
         {loading ? (
           <div className="flex items-center justify-center gap-2 py-10 text-[12px] text-muted">
             <Spinner />
-            Loading orders…
+            {t("billing.loading")}
           </div>
         ) : orders.length === 0 ? (
           <Empty
-            title="No orders yet"
-            hint="Buy a credit package or redeem a gift code to see it here."
+            title={t("billing.orders.empty.title")}
+            hint={t("billing.orders.empty.hint")}
             action={
               <Link href="/shop" className="inline-flex">
                 <Button variant="primary" size="sm">
                   <ReceiptText size={13} />
-                  Browse packages
+                  {t("billing.browse")}
                 </Button>
               </Link>
             }
@@ -295,25 +303,25 @@ function BillingContent() {
           <TableWrap>
             <thead>
               <tr>
-                <Th>Placed</Th>
-                <Th>Package</Th>
-                <Th className="text-right">Amount</Th>
-                <Th className="text-right">Credits</Th>
-                <Th>Method</Th>
-                <Th>Reference</Th>
-                <Th>Status</Th>
+                <Th>{t("billing.table.placed")}</Th>
+                <Th>{t("billing.table.package")}</Th>
+                <Th className="text-right">{t("billing.table.amount")}</Th>
+                <Th className="text-right">{t("billing.table.credits")}</Th>
+                <Th>{t("billing.table.method")}</Th>
+                <Th>{t("billing.table.reference")}</Th>
+                <Th>{t("billing.table.status")}</Th>
               </tr>
             </thead>
             <tbody>
               {orders.map((order) => (
                 <tr key={order.id} className="hover:bg-panel-2/50">
                   <Td className="whitespace-nowrap text-[11.5px] text-muted">
-                    {formatWhen(order.created_at)}
+                    {formatWhen(order.created_at, numLocale)}
                   </Td>
                   <Td className="font-medium">{order.package_name}</Td>
                   <Td className="num text-right">{order.amount_display}</Td>
                   <Td className="num text-right text-muted">
-                    {formatCredits(order.credits)}
+                    {formatCredits(order.credits, numLocale)}
                   </Td>
                   <Td className="capitalize text-muted">
                     {order.payment_method}
@@ -339,12 +347,13 @@ function BillingContent() {
 }
 
 export default function BillingPage() {
+  const { t } = useI18n();
   return (
     <Suspense
       fallback={
         <div className="flex items-center gap-2 py-10 text-[12px] text-muted">
           <Spinner />
-          Loading billing…
+          {t("billing.spinner")}
         </div>
       }
     >

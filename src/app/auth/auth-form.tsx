@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { createBrowserClient } from "@/lib/supabase/client";
 import { safeNext } from "@/lib/next-path";
+import { useI18n, type T } from "@/components/i18n-provider";
 import { Button, Input, Label } from "@/components/ui";
 
 const MIN_PASSWORD = 8;
@@ -40,54 +41,51 @@ export interface AuthFormProps {
   initialError?: string;
 }
 
-function friendlyError(message: string): string {
+function friendlyError(t: T, message: string): string {
   const m = message.toLowerCase();
   if (m === "missing_code") {
-    return "That confirmation link is incomplete. Open it again from your inbox, or create the account once more to get a fresh link.";
+    return t("auth.err.missingCode");
   }
   if (m.includes("invalid login credentials")) {
-    return "Email or password is incorrect.";
+    return t("auth.err.badCredentials");
   }
   if (m.includes("email not confirmed")) {
-    return "Confirm your email first — the link is in your inbox.";
+    return t("auth.err.unconfirmed");
   }
   if (m.includes("already registered") || m.includes("already been registered")) {
-    return "That email already has an account. Sign in instead.";
+    return t("auth.err.exists");
   }
   if (m.includes("password should be")) {
-    return `Use at least ${MIN_PASSWORD} characters.`;
+    return t("auth.err.passwordLength", { min: MIN_PASSWORD });
   }
   if (m.includes("invalid email") || m.includes("unable to validate email")) {
-    return "That email address doesn't look right.";
+    return t("auth.err.badEmail");
   }
   if (m.includes("rate limit") || m.includes("too many")) {
-    return "Too many attempts. Wait a minute and try again.";
+    return t("auth.err.rateLimit");
   }
-  return "Something went wrong. Please try again.";
+  return t("auth.err.generic");
 }
 
-function validate(fields: Fields, mode: Mode): FieldErrors {
+function validate(t: T, fields: Fields, mode: Mode): FieldErrors {
   const errors: FieldErrors = {};
   const email = fields.email.trim();
 
-  if (!email) errors.email = "Email is required.";
-  else if (!EMAIL_RE.test(email)) errors.email = "Enter a valid email address.";
+  if (!email) errors.email = t("auth.err.emailRequired");
+  else if (!EMAIL_RE.test(email)) errors.email = t("auth.err.emailInvalid");
 
   if (!fields.password) {
-    errors.password = mode === "login" ? "Password is required." : "Choose a password.";
+    errors.password =
+      mode === "login" ? t("auth.err.passwordRequired") : t("auth.err.choosePassword");
   } else if (mode === "signup" && fields.password.length < MIN_PASSWORD) {
-    errors.password = `Use at least ${MIN_PASSWORD} characters.`;
+    errors.password = t("auth.err.passwordLength", { min: MIN_PASSWORD });
   }
 
   if (mode === "signup" && fields.confirm !== fields.password) {
-    errors.confirm = "Passwords do not match.";
+    errors.confirm = t("auth.err.mismatch");
   }
 
   return errors;
-}
-
-function formatCredits(value: number): string {
-  return new Intl.NumberFormat("en-US").format(value);
 }
 
 function formatUsd(credits: number): string {
@@ -104,36 +102,39 @@ interface AsideCopy {
   sub: string;
 }
 
-const ASIDE_COPY: Record<Mode, AsideCopy> = {
-  login: {
-    eyebrow: "Console access",
-    headline: "Your keys, credits and routes are where you left them.",
-    sub: "Sign back in to rotate keys, watch spend and keep traffic flowing.",
-  },
-  signup: {
-    eyebrow: "Create account",
-    headline: "One endpoint. Every model. Hard failover.",
-    sub: "Prepaid credits, both wire protocols, and an upstream pool that steps aside the moment a provider degrades.",
-  },
-};
+function asideCopy(t: T, mode: Mode): AsideCopy {
+  return mode === "login"
+    ? {
+        eyebrow: t("auth.aside.login.eyebrow"),
+        headline: t("auth.aside.login.headline"),
+        sub: t("auth.aside.login.sub"),
+      }
+    : {
+        eyebrow: t("auth.aside.signup.eyebrow"),
+        headline: t("auth.aside.signup.headline"),
+        sub: t("auth.aside.signup.sub"),
+      };
+}
 
-const FEATURES: ReadonlyArray<{ icon: LucideIcon; title: string; body: string }> = [
-  {
-    icon: Coins,
-    title: "Prepaid, metered credits",
-    body: "1,000,000 credits = $1. Charges land per token, minimum 1 credit.",
-  },
-  {
-    icon: Braces,
-    title: "OpenAI and Anthropic formats",
-    body: "One base URL serves /v1/chat/completions and /v1/messages without translation on your side.",
-  },
-  {
-    icon: Route,
-    title: "Live upstream failover",
-    body: "A degrading provider cools down; the next healthy key takes the request.",
-  },
-];
+function features(t: T): ReadonlyArray<{ icon: LucideIcon; title: string; body: string }> {
+  return [
+    {
+      icon: Coins,
+      title: t("auth.feature.credits.title"),
+      body: t("auth.feature.credits.body"),
+    },
+    {
+      icon: Braces,
+      title: t("auth.feature.formats.title"),
+      body: t("auth.feature.formats.body"),
+    },
+    {
+      icon: Route,
+      title: t("auth.feature.failover.title"),
+      body: t("auth.feature.failover.body"),
+    },
+  ];
+}
 
 export function AuthAside({
   mode,
@@ -142,7 +143,9 @@ export function AuthAside({
   mode: Mode;
   bonusCredits?: number;
 }) {
-  const copy = ASIDE_COPY[mode];
+  const { t, locale } = useI18n();
+  const numLocale = locale === "vi" ? "vi-VN" : locale;
+  const copy = asideCopy(t, mode);
   const bonus =
     mode === "signup" && Number.isFinite(bonusCredits) && bonusCredits > 0
       ? Math.floor(bonusCredits)
@@ -173,7 +176,7 @@ export function AuthAside({
         </p>
 
         <ul className="mt-8 max-w-md space-y-4">
-          {FEATURES.map(({ icon: Icon, title, body }) => (
+          {features(t).map(({ icon: Icon, title, body }) => (
             <li key={title} className="flex gap-3">
               <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-md border border-line bg-panel-2 text-mint">
                 <Icon size={14} />
@@ -191,11 +194,12 @@ export function AuthAside({
             <Coins size={16} className="mt-0.5 shrink-0 text-mint" />
             <div>
               <p className="num text-[12.5px] font-medium text-mint">
-                {formatCredits(bonus)} credits on signup
+                {t("auth.bonus.title", {
+                  credits: bonus.toLocaleString(numLocale),
+                })}
               </p>
               <p className="mt-0.5 text-[11.5px] leading-relaxed text-muted">
-                About {formatUsd(bonus)} of usage at list price. Added when the
-                account is created.
+                {t("auth.bonus.body", { usd: formatUsd(bonus) })}
               </p>
             </div>
           </div>
@@ -214,6 +218,7 @@ export function AuthAside({
 export function AuthForm({ mode, next, initialError }: AuthFormProps) {
   const router = useRouter();
   const supabase = useMemo(() => createBrowserClient(), []);
+  const { t } = useI18n();
 
   const [fields, setFields] = useState<Fields>({
     email: "",
@@ -222,7 +227,7 @@ export function AuthForm({ mode, next, initialError }: AuthFormProps) {
   });
   const [errors, setErrors] = useState<FieldErrors>({});
   const [formError, setFormError] = useState<string | null>(
-    initialError ? friendlyError(initialError) : null,
+    initialError ? friendlyError(t, initialError) : null,
   );
   const [submitting, setSubmitting] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
@@ -263,7 +268,7 @@ export function AuthForm({ mode, next, initialError }: AuthFormProps) {
     event.preventDefault();
     if (submitting) return;
 
-    const found = validate(fields, mode);
+    const found = validate(t, fields, mode);
     setErrors(found);
     if (Object.keys(found).length > 0) return;
 
@@ -277,7 +282,7 @@ export function AuthForm({ mode, next, initialError }: AuthFormProps) {
         password: fields.password,
       });
       if (error) {
-        setFormError(friendlyError(error.message));
+        setFormError(friendlyError(t, error.message));
         setSubmitting(false);
         return;
       }
@@ -297,7 +302,7 @@ export function AuthForm({ mode, next, initialError }: AuthFormProps) {
     });
 
     if (error) {
-      setFormError(friendlyError(error.message));
+      setFormError(friendlyError(t, error.message));
       setSubmitting(false);
       return;
     }
@@ -305,7 +310,7 @@ export function AuthForm({ mode, next, initialError }: AuthFormProps) {
     // With email confirmations on, Supabase reports an existing address as a
     // user with no identities instead of returning an error.
     if (!data.session && data.user?.identities?.length === 0) {
-      setFormError("That email already has an account. Sign in instead.");
+      setFormError(t("auth.err.exists"));
       setSubmitting(false);
       return;
     }
@@ -335,7 +340,7 @@ export function AuthForm({ mode, next, initialError }: AuthFormProps) {
       options: { emailRedirectTo: redirectTo },
     });
 
-    if (error) setResendError(friendlyError(error.message));
+    if (error) setResendError(friendlyError(t, error.message));
     else setResent(true);
     setResending(false);
   }
@@ -347,14 +352,10 @@ export function AuthForm({ mode, next, initialError }: AuthFormProps) {
           <MailCheck size={18} />
         </span>
         <h1 className="mt-4 text-lg font-semibold tracking-tight">
-          Check your email
+          {t("auth.pending.title")}
         </h1>
         <p className="mt-1.5 text-[12.5px] leading-relaxed text-muted">
-          We sent a confirmation link to{" "}
-          <span className="break-all font-mono text-[12px] text-fg">
-            {pendingEmail}
-          </span>
-          . Open it to finish creating the account.
+          {t("auth.pending.body", { email: pendingEmail })}
         </p>
 
         {resendError && (
@@ -363,9 +364,7 @@ export function AuthForm({ mode, next, initialError }: AuthFormProps) {
           </p>
         )}
         {resent && (
-          <p className="mt-3 text-[12px] text-ok">
-            Sent again. Give it a minute, and check spam.
-          </p>
+          <p className="mt-3 text-[12px] text-ok">{t("auth.resent")}</p>
         )}
 
         <div className="mt-5 flex flex-col gap-2">
@@ -375,10 +374,10 @@ export function AuthForm({ mode, next, initialError }: AuthFormProps) {
             onClick={resend}
             loading={resending}
           >
-            Resend confirmation link
+            {t("auth.resend")}
           </Button>
           <Button type="button" variant="ghost" onClick={resetEmail}>
-            Use a different email
+            {t("auth.useDifferent")}
           </Button>
         </div>
       </div>
@@ -396,12 +395,10 @@ export function AuthForm({ mode, next, initialError }: AuthFormProps) {
       </Link>
 
       <h1 className="text-lg font-semibold tracking-tight">
-        {isSignup ? "Create your account" : "Sign in"}
+        {isSignup ? t("auth.signup.title") : t("auth.login.title")}
       </h1>
       <p className="mt-1 text-[12.5px] text-muted">
-        {isSignup
-          ? "Email and password only. Bonus credits are added when the account is created."
-          : "Use the email and password on your account."}
+        {isSignup ? t("auth.signup.sub") : t("auth.login.sub")}
       </p>
 
       {formError && (
@@ -415,7 +412,7 @@ export function AuthForm({ mode, next, initialError }: AuthFormProps) {
 
       <form className="mt-5 flex flex-col gap-4" onSubmit={onSubmit} noValidate>
         <div>
-          <Label htmlFor="auth-email">Email</Label>
+          <Label htmlFor="auth-email">{t("auth.email")}</Label>
           <Input
             id="auth-email"
             name="email"
@@ -438,7 +435,7 @@ export function AuthForm({ mode, next, initialError }: AuthFormProps) {
         </div>
 
         <div>
-          <Label htmlFor="auth-password">Password</Label>
+          <Label htmlFor="auth-password">{t("auth.password")}</Label>
           <div className="relative">
             <Input
               id="auth-password"
@@ -452,12 +449,18 @@ export function AuthForm({ mode, next, initialError }: AuthFormProps) {
               aria-describedby={
                 errors.password ? "auth-password-error" : undefined
               }
-              placeholder={isSignup ? `At least ${MIN_PASSWORD} characters` : "••••••••"}
+              placeholder={
+                isSignup
+                  ? t("auth.password.placeholder", { min: MIN_PASSWORD })
+                  : "••••••••"
+              }
             />
             <button
               type="button"
               onClick={() => setShowPassword((shown) => !shown)}
-              aria-label={showPassword ? "Hide password" : "Show password"}
+              aria-label={
+                showPassword ? t("auth.hidePassword") : t("auth.showPassword")
+              }
               className="absolute right-1.5 top-1/2 grid size-7 -translate-y-1/2 place-items-center rounded-md text-dim hover:text-fg"
             >
               {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
@@ -472,7 +475,7 @@ export function AuthForm({ mode, next, initialError }: AuthFormProps) {
 
         {isSignup && (
           <div>
-            <Label htmlFor="auth-confirm">Confirm password</Label>
+            <Label htmlFor="auth-confirm">{t("auth.confirm")}</Label>
             <Input
               id="auth-confirm"
               name="confirm"
@@ -484,7 +487,7 @@ export function AuthForm({ mode, next, initialError }: AuthFormProps) {
               aria-describedby={
                 errors.confirm ? "auth-confirm-error" : undefined
               }
-              placeholder="Repeat the password"
+              placeholder={t("auth.confirm.placeholder")}
             />
             {errors.confirm && (
               <p id="auth-confirm-error" className="mt-1.5 text-[12px] text-bad">
@@ -495,18 +498,18 @@ export function AuthForm({ mode, next, initialError }: AuthFormProps) {
         )}
 
         <Button type="submit" variant="primary" loading={submitting} className="mt-1 w-full">
-          {isSignup ? "Create account" : "Sign in"}
+          {isSignup ? t("auth.signup.submit") : t("auth.login.submit")}
           {!submitting && <ArrowRight size={15} />}
         </Button>
       </form>
 
       <p className="mt-5 text-[12.5px] text-muted">
-        {isSignup ? "Already have an account?" : "New here?"}{" "}
+        {isSignup ? t("auth.hasAccount") : t("auth.newHere")}{" "}
         <Link
           href={switchedHref}
           className="font-medium text-mint hover:underline"
         >
-          {isSignup ? "Sign in" : "Create an account"}
+          {isSignup ? t("auth.login.submit") : t("auth.createAccount")}
         </Link>
       </p>
     </div>

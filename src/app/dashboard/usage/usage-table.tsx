@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Check, ChevronRight, Copy, RefreshCw, Search } from "lucide-react";
 import type { Endpoint } from "@/lib/types";
+import { useI18n } from "@/components/i18n-provider";
 import {
   Badge,
   Button,
@@ -33,35 +34,22 @@ export interface UsageRow {
 
 type EndpointFilter = "all" | Endpoint;
 
-const ENDPOINT_TABS: Array<{ value: EndpointFilter; label: string }> = [
-  { value: "all", label: "All" },
-  { value: "openai", label: "OpenAI" },
-  { value: "anthropic", label: "Anthropic" },
-];
+type SortKey = "time" | "latency" | "credits";
 
-const SORTS = [
-  { value: "time", label: "Newest first" },
-  { value: "latency", label: "Slowest first" },
-  { value: "credits", label: "Most credits" },
-] as const;
-
-type SortKey = (typeof SORTS)[number]["value"];
-
-const WHEN_FORMAT = new Intl.DateTimeFormat("en-US", {
-  year: "numeric",
-  month: "short",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-  hour12: false,
-  timeZone: "UTC",
-});
-
-function formatWhen(value: string): string {
+function formatWhen(value: string, locale: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return `${WHEN_FORMAT.format(date)} UTC`;
+  const stamp = new Intl.DateTimeFormat(locale, {
+    year: "numeric",
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+    timeZone: "UTC",
+  }).format(date);
+  return `${stamp} UTC`;
 }
 
 function formatLatency(ms: number): string {
@@ -98,6 +86,21 @@ export function UsageTable({
   total: number;
 }) {
   const router = useRouter();
+  const { t, locale } = useI18n();
+  const numLocale = locale === "vi" ? "vi-VN" : locale;
+
+  const endpointTabs: Array<{ value: EndpointFilter; label: string }> = [
+    { value: "all", label: t("usage.tabs.all") },
+    { value: "openai", label: "OpenAI" },
+    { value: "anthropic", label: "Anthropic" },
+  ];
+
+  const sorts: Array<{ value: SortKey; label: string }> = [
+    { value: "time", label: t("usage.sort.newest") },
+    { value: "latency", label: t("usage.sort.slowest") },
+    { value: "credits", label: t("usage.sort.credits") },
+  ];
+
   const [endpoint, setEndpoint] = useState<EndpointFilter>("all");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<SortKey>("time");
@@ -167,21 +170,21 @@ export function UsageTable({
             <Input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Filter by model or status"
-              aria-label="Filter requests"
+              placeholder={t("usage.filter.placeholder")}
+              aria-label={t("usage.filter.aria")}
               className="h-8 w-full pl-8 text-[12px] sm:w-56"
             />
           </div>
           <Tabs
             value={endpoint}
             onChange={setEndpoint}
-            items={ENDPOINT_TABS}
+            items={endpointTabs}
             className="self-start"
           />
         </div>
         <div className="flex items-center gap-2">
           <label className="sr-only" htmlFor="usage-sort">
-            Sort requests
+            {t("usage.sort.aria")}
           </label>
           <Select
             id="usage-sort"
@@ -189,7 +192,7 @@ export function UsageTable({
             onChange={(event) => setSort(event.target.value as SortKey)}
             className="h-8 w-36 text-[12px]"
           >
-            {SORTS.map((option) => (
+            {sorts.map((option) => (
               <option key={option.value} value={option.value}>
                 {option.label}
               </option>
@@ -200,29 +203,41 @@ export function UsageTable({
             size="sm"
             loading={refreshing}
             onClick={() => startRefresh(() => router.refresh())}
-            aria-label="Refresh requests"
+            aria-label={t("usage.refresh.aria")}
           >
             {!refreshing && <RefreshCw size={14} />}
-            Refresh
+            {t("usage.refresh")}
           </Button>
         </div>
       </div>
 
       <p className="mb-2 text-[11.5px] text-dim">
         {rows.length === 0
-          ? `Page ${page} of ${pages}`
-          : `Showing ${firstShown}–${lastShown} of ${total.toLocaleString("en-US")}`}
+          ? t("usage.pageInfo", { page, pages })
+          : t("usage.showing", {
+              first: firstShown,
+              last: lastShown,
+              total: total.toLocaleString(numLocale),
+            })}
         {visible.length !== rows.length &&
-          ` · ${visible.length} match${visible.length === 1 ? "" : "es"} on this page`}
+          ` · ${
+            visible.length === 1
+              ? t("usage.oneMatch")
+              : t("usage.matches", { count: visible.length })
+          }`}
       </p>
 
       {visible.length === 0 ? (
         <Empty
-          title={rows.length === 0 ? "No requests on this page" : "No matching requests"}
+          title={
+            rows.length === 0
+              ? t("usage.emptyPage.title")
+              : t("usage.emptyFilter.title")
+          }
           hint={
             rows.length === 0
-              ? "This page is past the end of your log. Jump back to the newest requests."
-              : "Clear the filter to see every request on this page."
+              ? t("usage.emptyPage.hint")
+              : t("usage.emptyFilter.hint")
           }
           action={
             rows.length === 0 ? (
@@ -230,7 +245,7 @@ export function UsageTable({
                 href="/dashboard/usage"
                 className="text-[12px] text-mint hover:underline"
               >
-                Back to page 1
+                {t("usage.backPage1")}
               </Link>
             ) : (
               <Button
@@ -241,7 +256,7 @@ export function UsageTable({
                   setEndpoint("all");
                 }}
               >
-                Clear filters
+                {t("usage.clearFilters")}
               </Button>
             )
           }
@@ -251,14 +266,14 @@ export function UsageTable({
           <thead>
             <tr>
               <Th className="w-10" />
-              <Th>Time</Th>
-              <Th>Model</Th>
-              <Th>Endpoint</Th>
-              <Th className="text-right">Tokens in</Th>
-              <Th className="text-right">Tokens out</Th>
-              <Th className="text-right">Credits</Th>
-              <Th>Status</Th>
-              <Th className="text-right">Latency</Th>
+              <Th>{t("usage.table.time")}</Th>
+              <Th>{t("usage.table.model")}</Th>
+              <Th>{t("usage.table.endpoint")}</Th>
+              <Th className="text-right">{t("usage.table.tokensIn")}</Th>
+              <Th className="text-right">{t("usage.table.tokensOut")}</Th>
+              <Th className="text-right">{t("usage.table.credits")}</Th>
+              <Th>{t("usage.table.status")}</Th>
+              <Th className="text-right">{t("usage.table.latency")}</Th>
             </tr>
           </thead>
           <tbody>
@@ -291,7 +306,7 @@ export function UsageTable({
                       />
                     </Td>
                     <Td className="whitespace-nowrap text-muted">
-                      {formatWhen(row.created_at)}
+                      {formatWhen(row.created_at, numLocale)}
                     </Td>
                     <Td className="font-mono text-[12px]">{row.model}</Td>
                     <Td>
@@ -300,13 +315,13 @@ export function UsageTable({
                       </Badge>
                     </Td>
                     <Td className="num text-right text-muted">
-                      {row.prompt_tokens.toLocaleString("en-US")}
+                      {row.prompt_tokens.toLocaleString(numLocale)}
                     </Td>
                     <Td className="num text-right">
-                      {row.completion_tokens.toLocaleString("en-US")}
+                      {row.completion_tokens.toLocaleString(numLocale)}
                     </Td>
                     <Td className="num text-right text-muted">
-                      {row.credits_charged.toLocaleString("en-US")}
+                      {row.credits_charged.toLocaleString(numLocale)}
                     </Td>
                     <Td>
                       <Badge tone={statusTone(row.status_code)}>
@@ -329,33 +344,37 @@ export function UsageTable({
                         <div className="flex flex-col gap-3 py-1 md:flex-row md:items-center md:justify-between">
                           <dl className="grid grid-cols-2 gap-x-6 gap-y-2 text-[11.5px] sm:grid-cols-4">
                             <div>
-                              <dt className="text-dim">Request</dt>
+                              <dt className="text-dim">{t("usage.row.request")}</dt>
                               <dd className="num font-mono text-muted">
                                 #{row.id}
                               </dd>
                             </div>
                             <div>
-                              <dt className="text-dim">Total tokens</dt>
+                              <dt className="text-dim">
+                                {t("usage.row.totalTokens")}
+                              </dt>
                               <dd className="num">
                                 {(
                                   row.prompt_tokens + row.completion_tokens
-                                ).toLocaleString("en-US")}
+                                ).toLocaleString(numLocale)}
                               </dd>
                             </div>
                             <div>
-                              <dt className="text-dim">Cost</dt>
+                              <dt className="text-dim">{t("usage.row.cost")}</dt>
                               <dd className="num">{usd(row.credits_charged)}</dd>
                             </div>
                             <div>
-                              <dt className="text-dim">Rate</dt>
+                              <dt className="text-dim">{t("usage.row.rate")}</dt>
                               <dd className="num">
                                 {row.prompt_tokens + row.completion_tokens > 0
-                                  ? `${(
-                                      (row.completion_tokens /
-                                        (row.prompt_tokens +
-                                          row.completion_tokens)) *
-                                      100
-                                    ).toFixed(1)}% out`
+                                  ? t("usage.row.rateOut", {
+                                      pct: (
+                                        (row.completion_tokens /
+                                          (row.prompt_tokens +
+                                            row.completion_tokens)) *
+                                        100
+                                      ).toFixed(1),
+                                    })
                                   : "—"}
                               </dd>
                             </div>
@@ -373,7 +392,9 @@ export function UsageTable({
                             ) : (
                               <Copy size={13} />
                             )}
-                            {copiedId === row.id ? "Copied" : "Copy JSON"}
+                            {copiedId === row.id
+                              ? t("usage.copied")
+                              : t("usage.copy")}
                           </Button>
                         </div>
                       </Td>

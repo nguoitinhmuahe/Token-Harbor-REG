@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { requireUser } from "@/lib/auth";
+import { getI18n } from "@/lib/i18n/server";
 import { createSupabaseServer } from "@/lib/supabase/ssr";
 import { PAGE_SIZE } from "@/lib/types";
 import { Card, Pager } from "@/components/ui";
@@ -7,11 +8,10 @@ import { KeyManager, type KeyRow } from "./key-manager";
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: "API keys",
-  description:
-    "Create, scope and revoke API keys that authenticate requests to the gateway.",
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const { t } = await getI18n();
+  return { title: t("shell.keys"), description: t("keys.pageDesc") };
+}
 
 const KEY_COLUMNS =
   "id, name, key_display, quota_limit, credits_used, rpm_limit, is_active, last_used_at, created_at";
@@ -28,6 +28,7 @@ export default async function KeysPage({
   searchParams: Promise<{ page?: string }>;
 }) {
   const { userId } = await requireUser();
+  const { t } = await getI18n();
   const params = await searchParams;
   const page = parsePage(params.page);
   const from = (page - 1) * PAGE_SIZE;
@@ -47,15 +48,12 @@ export default async function KeysPage({
 
   return (
     <div className="space-y-4">
-      <p className="text-[12.5px] text-muted">
-        Keys authenticate <code className="font-mono text-dim">Authorization: Bearer</code>{" "}
-        requests to the gateway. The full secret is shown once, at creation.
-      </p>
+      <p className="text-[12.5px] text-muted">{t("keys.pageIntro")}</p>
 
       <Card>
         {error ? (
           <div className="rounded-lg border border-bad/30 bg-bad/10 px-3 py-2.5 text-[12.5px] text-bad">
-            Could not load keys: {error.message}
+            {t("keys.loadError", { message: error.message })}
           </div>
         ) : (
           <KeyManager keys={keys} />

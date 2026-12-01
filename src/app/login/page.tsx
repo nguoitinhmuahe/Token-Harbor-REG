@@ -1,16 +1,16 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { getSessionProfile } from "@/lib/auth";
+import { getI18n } from "@/lib/i18n/server";
 import { safeNext } from "@/lib/next-path";
 import { AuthAside, AuthForm } from "@/app/auth/auth-form";
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: "Sign in",
-  description:
-    "Sign in to rotate API keys, top up credits and watch gateway usage.",
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const { t } = await getI18n();
+  return { title: t("auth.login.title"), description: t("auth.login.sub") };
+}
 
 function first(raw: string | string[] | undefined): string | undefined {
   return Array.isArray(raw) ? raw[0] : raw;

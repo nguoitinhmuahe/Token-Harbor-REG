@@ -2,14 +2,18 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Activity, ArrowLeft, FileQuestion } from "lucide-react";
 import { Card } from "@/components/ui";
+import { getI18n } from "@/lib/i18n/server";
 
-export const metadata: Metadata = {
-  title: "Page not found",
-  description:
-    "The page you requested does not exist on VxezeRouter. Jump back to the landing page or check platform status.",
-};
+export const dynamic = "force-dynamic";
 
-export default function NotFound() {
+export async function generateMetadata(): Promise<Metadata> {
+  const { t } = await getI18n();
+  return { title: t("notfound.title"), description: t("notfound.body") };
+}
+
+export default async function NotFound() {
+  const { t } = await getI18n();
+
   return (
     <main className="relative grid min-h-dvh place-items-center overflow-hidden bg-ink px-4 py-12">
       <div className="grid-bg absolute inset-0" aria-hidden="true" />
@@ -31,11 +35,10 @@ export default function NotFound() {
           404
         </p>
         <h1 className="mt-2 text-xl font-semibold tracking-tight">
-          This route fell off the map
+          {t("notfound.title")}
         </h1>
         <p className="mt-2 text-[12.5px] leading-relaxed text-muted">
-          The page or model you followed does not exist, was renamed, or never
-          shipped. Your keys and balance are untouched.
+          {t("notfound.body")}
         </p>
 
         <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:justify-center">
@@ -44,23 +47,23 @@ export default function NotFound() {
             className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mint/60 bg-mint px-4 text-[12.5px] font-medium text-mint-ink transition-colors hover:bg-mint/90"
           >
             <ArrowLeft size={14} />
-            Back home
+            {t("notfound.home")}
           </Link>
           <Link
             href="/status"
             className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-line bg-panel-2 px-4 text-[12.5px] text-fg transition-colors hover:border-line-2"
           >
             <Activity size={14} />
-            Platform status
+            {t("notfound.status")}
           </Link>
         </div>
 
         <p className="mt-6 text-[11.5px] leading-relaxed text-dim">
-          Looking for the API? Point clients at{" "}
-          <code className="font-mono text-muted">/v1</code> — manage keys from
-          the{" "}
+          {t("notfound.api")}{" "}
+          <code className="font-mono text-muted">/v1</code>{" "}
+          {t("notfound.api.manage")}{" "}
           <Link href="/dashboard" className="text-muted hover:text-fg">
-            dashboard
+            {t("nav.dashboard")}
           </Link>
           .
         </p>

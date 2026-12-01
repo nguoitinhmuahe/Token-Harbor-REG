@@ -3,10 +3,11 @@
 import { useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { Button, type ButtonProps } from "./button";
+import { useT } from "@/components/i18n-provider";
 
 export function CopyButton({
   value,
-  label = "Copy",
+  label,
   size = "sm",
   variant = "secondary",
   className,
@@ -17,6 +18,7 @@ export function CopyButton({
   variant?: ButtonProps["variant"];
   className?: string;
 }) {
+  const t = useT();
   const [copied, setCopied] = useState(false);
 
   const copy = async () => {
@@ -43,7 +45,7 @@ export function CopyButton({
       onClick={copy}
     >
       {copied ? <Check size={13} /> : <Copy size={13} />}
-      {copied ? "Copied" : label}
+      {copied ? t("common.copied") : (label ?? t("common.copy"))}
     </Button>
   );
 }

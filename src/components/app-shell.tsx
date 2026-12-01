@@ -6,6 +6,8 @@ import { usePathname } from "next/navigation";
 import { LogOut } from "lucide-react";
 import { cn } from "@/components/ui";
 import { createBrowserClient } from "@/lib/supabase/client";
+import { LanguageSelect } from "@/components/language-select";
+import { useI18n } from "@/components/i18n-provider";
 
 export interface ShellItem {
   href: string;
@@ -25,6 +27,7 @@ export function AppShell({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
+  const { locale, t } = useI18n();
 
   const signOut = async () => {
     await createBrowserClient().auth.signOut();
@@ -62,23 +65,29 @@ export function AppShell({
             );
           })}
         </nav>
-        <button
-          onClick={signOut}
-          className="mt-auto flex items-center gap-2 rounded-md px-2.5 py-2 text-left text-[12.5px] text-muted hover:bg-panel hover:text-fg"
-        >
-          <LogOut size={15} className="text-dim" />
-          Sign out
-        </button>
+        <div className="mt-auto flex flex-col gap-2">
+          <LanguageSelect locale={locale} label={t("common.language")} />
+          <button
+            onClick={signOut}
+            className="flex items-center gap-2 rounded-md px-2.5 py-2 text-left text-[12.5px] text-muted hover:bg-panel hover:text-fg"
+          >
+            <LogOut size={15} className="text-dim" />
+            {t("nav.signout")}
+          </button>
+        </div>
       </aside>
 
       <main className="min-w-0 flex-1">
-        <div className="mb-5 flex items-center justify-between md:hidden">
+        <div className="mb-5 flex items-center justify-between gap-2 md:hidden">
           <Link href="/" className="text-[13px] font-semibold">
             VxezeRouter
           </Link>
-          <button onClick={signOut} className="text-[12px] text-muted">
-            Sign out
-          </button>
+          <div className="flex items-center gap-2">
+            <LanguageSelect locale={locale} label={t("common.language")} />
+            <button onClick={signOut} className="text-[12px] text-muted">
+              {t("nav.signout")}
+            </button>
+          </div>
         </div>
         <div className="mb-5 flex gap-1 overflow-x-auto md:hidden">
           {items.map((item) => (

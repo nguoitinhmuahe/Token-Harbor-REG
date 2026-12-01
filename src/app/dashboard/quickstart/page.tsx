@@ -10,6 +10,8 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import { requireUser } from "@/lib/auth";
+import { getI18n } from "@/lib/i18n/server";
+import type { T } from "@/components/i18n-provider";
 import { env } from "@/lib/env";
 import { publicModels } from "@/lib/models";
 import { createSupabaseServer } from "@/lib/supabase/ssr";
@@ -22,11 +24,10 @@ import {
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: "Quick start",
-  description:
-    "Copy a ready-made snippet and send your first request through the gateway.",
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const { t } = await getI18n();
+  return { title: t("shell.quickstart"), description: t("quick.compat.title") };
+}
 
 interface ProviderCard {
   id: string;
@@ -44,6 +45,7 @@ function shellQuote(value: string): string {
 }
 
 function buildProviders(
+  t: T,
   base: string,
   key: string,
   model: string,
@@ -53,7 +55,7 @@ function buildProviders(
       id: "curl",
       title: "cURL",
       language: "shell",
-      hint: "Smoke-test the endpoint from any terminal.",
+      hint: t("quick.curl.hint"),
       body: `curl ${shellQuote(`${base}/v1/chat/completions`)} \\
   -H "Authorization: Bearer ${key}" \\
   -H "Content-Type: application/json" \\
@@ -63,14 +65,13 @@ function buildProviders(
       { "role": "user", "content": "Say hello in one sentence." }
     ]
   }'`,
-      footnote:
-        "Add \"stream\": true and pipe through the SSE parser of your choice to stream tokens.",
+      footnote: t("quick.curl.note"),
     },
     {
       id: "python",
       title: "Python · openai SDK",
       language: "python",
-      hint: "Point the official OpenAI client at the gateway.",
+      hint: t("quick.python.hint"),
       body: `from openai import OpenAI
 
 client = OpenAI(
@@ -84,14 +85,13 @@ response = client.chat.completions.create(
 )
 
 print(response.choices[0].message.content)`,
-      footnote:
-        "Streaming: set stream=True and iterate over the returned chunks.",
+      footnote: t("quick.python.note"),
     },
     {
       id: "node",
       title: "Node · openai SDK",
       language: "typescript",
-      hint: "Same SDK, same override — baseURL and apiKey.",
+      hint: t("quick.node.hint"),
       body: `import OpenAI from "openai";
 
 const client = new OpenAI({
@@ -105,26 +105,25 @@ const response = await client.chat.completions.create({
 });
 
 console.log(response.choices[0].message.content);`,
-      footnote:
-        "Model aliases listed on the status page are accepted verbatim.",
+      footnote: t("quick.node.note"),
     },
     {
       id: "claude-code",
       title: "Claude Code",
       language: "shell",
-      hint: "Route the Anthropic-compatible endpoint through the gateway.",
+      hint: t("quick.claude.hint"),
       body: `export ANTHROPIC_BASE_URL=${JSON.stringify(base)}
 export ANTHROPIC_API_KEY=${JSON.stringify(key)}
 
 claude`,
-      footnote:
-        "Use ANTHROPIC_AUTH_TOKEN instead of ANTHROPIC_API_KEY if your client sends a bearer token.",
+      footnote: t("quick.claude.note"),
     },
   ];
 }
 
 export default async function QuickstartPage() {
   const { userId } = await requireUser();
+  const { t } = await getI18n();
   const supabase = await createSupabaseServer();
 
   const [keyResult, models] = await Promise.all([
@@ -143,7 +142,7 @@ export default async function QuickstartPage() {
   const model = models[0]?.id ?? FALLBACK_MODEL;
   const display = activeKey?.key_display ?? "sk-hub-YOUR-API-KEY";
   const base = env.publicSiteUrl;
-  const providers = buildProviders(base, display, model);
+  const providers = buildProviders(t, base, display, model);
 
   return (
     <div className="space-y-5">
@@ -152,14 +151,12 @@ export default async function QuickstartPage() {
           <div className="flex items-start gap-2.5">
             <KeyRound size={16} className="mt-0.5 shrink-0 text-mint" />
             <div>
-              <p className="text-[13px] font-medium">Your gateway endpoint</p>
+              <p className="text-[13px] font-medium">{t("quick.endpoint.title")}</p>
               <code className="mt-1 block break-all font-mono text-[12px] text-mint">
                 {base}/v1
               </code>
               <p className="mt-1.5 text-[12px] text-muted">
-                Requests authenticate with{" "}
-                <code className="font-mono text-fg">Authorization: Bearer</code>{" "}
-                or <code className="font-mono text-fg">x-api-key</code>.
+                {t("quick.endpoint.hint")}
               </p>
             </div>
           </div>
@@ -167,13 +164,13 @@ export default async function QuickstartPage() {
             href="/dashboard/keys"
             className="inline-flex shrink-0 items-center gap-1 text-[12px] text-muted hover:text-fg"
           >
-            Manage keys
+            {t("quick.manageKeys")}
             <ArrowUpRight size={13} />
           </Link>
         </div>
 
         <div className="mt-4 flex flex-wrap items-center gap-2 rounded-lg border border-line bg-panel/70 px-3 py-2">
-          <span className="text-[11.5px] text-dim">Active key</span>
+          <span className="text-[11.5px] text-dim">{t("quick.activeKey")}</span>
           {activeKey ? (
             <>
               <code className="font-mono text-[12px] text-fg">
@@ -182,13 +179,10 @@ export default async function QuickstartPage() {
               <Badge tone="ok">{activeKey.name}</Badge>
             </>
           ) : (
-            <Badge tone="warn">no active key</Badge>
+            <Badge tone="warn">{t("quick.noKey")}</Badge>
           )}
         </div>
-        <p className="mt-2 text-[11.5px] text-dim">
-          Keys stay masked after creation — replace the masked tail with the
-          full secret you saved when the key was issued.
-        </p>
+        <p className="mt-2 text-[11.5px] text-dim">{t("quick.maskedNote")}</p>
       </Card>
 
       {!activeKey && (
@@ -197,11 +191,10 @@ export default async function QuickstartPage() {
             <TriangleAlert size={16} className="mt-0.5 shrink-0 text-warn" />
             <div>
               <p className="text-[13px] font-medium text-warn">
-                No active API key
+                {t("quick.noKeyTitle")}
               </p>
               <p className="mt-0.5 text-[12px] text-muted">
-                The snippets below use a placeholder. Create a key first, then
-                swap the placeholder for the secret shown once at creation.
+                {t("quick.noKeyBody")}
               </p>
             </div>
           </div>
@@ -217,7 +210,7 @@ export default async function QuickstartPage() {
               action={
                 <CopyButton
                   value={provider.body}
-                  label="Copy snippet"
+                  label={t("quick.copy")}
                   size="sm"
                 />
               }
@@ -246,12 +239,14 @@ export default async function QuickstartPage() {
         <div className="flex items-start gap-2.5">
           <Bot size={16} className="mt-0.5 shrink-0 text-violet" />
           <div>
-            <p className="text-[13px] font-medium">OpenAI and Anthropic compatible</p>
+            <p className="text-[13px] font-medium">{t("quick.compat.title")}</p>
             <p className="mt-0.5 text-[12px] leading-relaxed text-muted">
-              Point any SDK that accepts a custom base URL at{" "}
-              <code className="font-mono text-fg">{base}/v1</code>. Existing
-              OpenAI tooling uses <code className="font-mono text-fg">{base}/v1/chat/completions</code>;
-              Anthropic clients use <code className="font-mono text-fg">{base}/v1/messages</code>.
+              {t("quick.compat.before")}{" "}
+              <code className="font-mono text-fg">{base}/v1</code>.{" "}
+              {t("quick.compat.middle")}{" "}
+              <code className="font-mono text-fg">{base}/v1/chat/completions</code>;{" "}
+              {t("quick.compat.after")}{" "}
+              <code className="font-mono text-fg">{base}/v1/messages</code>.
             </p>
           </div>
         </div>

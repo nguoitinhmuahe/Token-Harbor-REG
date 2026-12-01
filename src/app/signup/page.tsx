@@ -1,17 +1,17 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { getSessionProfile } from "@/lib/auth";
+import { getI18n } from "@/lib/i18n/server";
 import { safeNext } from "@/lib/next-path";
 import { getSettings } from "@/lib/settings";
 import { AuthAside, AuthForm } from "@/app/auth/auth-form";
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: "Create account",
-  description:
-    "Create a VxezeRouter account: prepaid credits, OpenAI- and Anthropic-compatible endpoints and automatic upstream failover.",
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const { t } = await getI18n();
+  return { title: t("auth.signup.title"), description: t("auth.signup.sub") };
+}
 
 export default async function SignupPage({
   searchParams,
