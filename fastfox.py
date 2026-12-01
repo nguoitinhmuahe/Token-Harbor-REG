@@ -56,7 +56,10 @@ FAST_OPTS = {
     "canvas_noise": False,
     "pin_cpu_cores": False,
     "disable_coop": True,
-    "geoip": True,
+    # The geoip lookup is a live HTTP call to ipecho.net before every launch
+    # and stalls or fails on a flaky resolver. Locale/timezone are set per
+    # context by the caller, so the browser-level geolocation is redundant.
+    "geoip": False,
 }
 
 

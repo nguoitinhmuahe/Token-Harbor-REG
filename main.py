@@ -19,8 +19,10 @@ from fastfox import wait_for_verify_link, FAST_OPTS
 
 _HUMAN = bool(FAST_OPTS.get("humanize"))
 import v6proxy
+import ckeyproxy
 import tempmail
 import vpn
+import chromedrv
 from chromedrv import open_chrome, release_shared
 import reglog
 
@@ -32,8 +34,10 @@ SELF_LOG = not PANEL
 reglog.install_excepthook(LOG)
 
 
-async def open_browser(headless: bool):
-    return await open_chrome(headless=headless)
+async def open_browser(headless: bool, use_shared: bool = True,
+                       require_shared: bool = False):
+    return await open_chrome(headless=headless, use_shared=use_shared,
+                             require_shared=require_shared)
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -42,12 +46,17 @@ if hasattr(sys.stdout, "reconfigure"):
 if sys.stdout.isatty():
     os.system('cls' if os.name == 'nt' else 'clear')
 
-WORKER_API = ""
-DOMAIN = ""
-MAIL_PROVIDER = (os.environ.get("MAIL_PROVIDER") or "tempmail").strip().lower()
-if MAIL_PROVIDER not in tempmail.PROVIDERS:
+WORKER_API = (os.environ.get("MAIL_API") or "").strip()
+DOMAIN = (os.environ.get("MAIL_DOMAIN") or "").strip()
+MAIL_PROVIDER = (os.environ.get("MAIL_PROVIDER") or "random").strip().lower()
+if MAIL_PROVIDER not in tempmail.PROVIDERS and MAIL_PROVIDER not in ("custom", "random"):
     print(f"[MAIL] provider lạ {MAIL_PROVIDER!r} -> dùng custom")
     MAIL_PROVIDER = "custom"
+if MAIL_PROVIDER == "custom" and not DOMAIN:
+    print("[MAIL] custom thiếu MAIL_DOMAIN -> dùng random")
+    MAIL_PROVIDER = "random"
+elif MAIL_PROVIDER == "custom" and not WORKER_API:
+    print("[MAIL] custom không có MAIL_API -> không đọc được hộp thư (mail_timeout)")
 PASSWORD = os.environ.get("REG_PASSWORD", "MatKhauManh123!")
 ONE_PASSWORD = (os.environ.get("REG_ONE_PASSWORD") or "1").strip().lower() not in (
     "0", "false", "off", "no")
@@ -104,9 +113,15 @@ CONCURRENT_TASKS = 5
 HEADLESS = True
 
 NET_MODE = "direct"
-VALID_NET = ("direct", "express", "nest", "v6")
+VALID_NET = ("direct", "express", "nest", "v6", "ckey")
 ACCS_PER_IP = 4
 ACC_TIMEOUT = 180
+PAGE_TIMEOUT = 60
+OPEN_TIMEOUT = 20          # context + page, per attempt
+LAUNCH_TIMEOUT = 45        # cold private browser launch
+FOX_PROBE_TIMEOUT = 12
+FOX_REPROBE_INTERVAL = 40  # periodic check while a run is going
+FOX_DOWN_COOLDOWN = 30     # skip the shared server this long after a failed restart
 PROXY_PER_IP = ACCS_PER_IP
 MAIL_TIMEOUT = 75
 VPN_REGIONS = [
@@ -122,6 +137,9 @@ HARD_BLOCK = ("too_many_signups", "ip_not_supported")
 REGION_DEAD = HARD_BLOCK
 IP_ROTATE = ("captcha_missing", "network_blocked", "signup_page_timeout",
              "cf_timeout", "cf_blocked", "ip_bad_skip")
+# Errors that mean "the browser went away", not "this account is bad":
+# retried at the front of the queue without touching the IP.
+BROWSER_RETRY = ("browser_closed",)
 NET_RETRY = 1
 MAX_TRIES = 6
 
@@ -177,6 +195,45 @@ def _fox_kill(pid) -> None:
         pass
 
 
+def _fox_reset() -> None:
+    """Kill a wedged browser server and clear its metadata so the next
+    ensure_foxserve() starts a fresh one.
+
+    Both the browser child and the foxserve supervisor are killed. The
+    supervisor unlinks FOX_WS_FILE from its finally block, so letting it exit
+    on its own races a freshly started server's write; killing it skips that.
+    """
+    meta = _fox_meta() or {}
+    pids = []
+    for key in ("pid", "supervisor"):
+        try:
+            pids.append(int(meta[key]))
+        except (KeyError, TypeError, ValueError):
+            pass
+    # Servers started before "supervisor" was recorded only know the browser
+    # pid; the process this engine spawned is its supervisor.
+    proc = FOX_UP.get("proc")
+    if proc is not None and proc.poll() is None and proc.pid not in pids:
+        pids.append(proc.pid)
+    for pid in pids:
+        _fox_kill(pid)
+
+    def _gone(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+            return False
+        except OSError:
+            return True
+
+    end = time.monotonic() + 3.0
+    while any(not _gone(p) for p in pids) and time.monotonic() < end:
+        time.sleep(0.1)
+    try:
+        os.remove(FOX_WS_FILE)
+    except OSError:
+        pass
+
+
 def ensure_foxserve(headless: bool, timeout: float = 60.0) -> bool:
     env_ws = (os.environ.get("CAMOUFOX_WS") or "").strip()
     meta = {"ws": env_ws, "headless": headless} if env_ws else _fox_meta()
@@ -186,11 +243,7 @@ def ensure_foxserve(headless: bool, timeout: float = 60.0) -> bool:
         return True
     if meta:
         print("[FOX] server cu chet/lech headless -> tat + start moi")
-        _fox_kill(meta.get("pid"))
-        try:
-            os.remove(FOX_WS_FILE)
-        except OSError:
-            pass
+        _fox_reset()
     try:
         os.makedirs(os.path.dirname(FOX_LOG), exist_ok=True)
         log = open(FOX_LOG, "a", encoding="utf-8", errors="replace")
@@ -225,6 +278,169 @@ def ensure_foxserve(headless: bool, timeout: float = 60.0) -> bool:
         time.sleep(0.4)
     print(f"[FOX] cho {int(timeout)}s khong thay server -> moi acc launch rieng")
     return False
+
+
+_FOX_LOCK = asyncio.Lock()
+_FOX_GEN = 0
+_FOX_DOWN_UNTIL = 0.0
+
+
+async def _fox_probe(timeout: float = FOX_PROBE_TIMEOUT) -> bool:
+    """Prove the shared server accepts a context and a page right now."""
+    br = None
+    try:
+        br = await asyncio.wait_for(
+            open_browser(HEADLESS, require_shared=True), timeout)
+        ctx = await asyncio.wait_for(br.new_context(), timeout)
+        try:
+            await asyncio.wait_for(ctx.new_page(), timeout)
+        finally:
+            try:
+                await asyncio.wait_for(ctx.close(), 8)
+            except Exception:
+                pass
+        return True
+    except Exception:
+        return False
+    finally:
+        if br is not None:
+            try:
+                await asyncio.wait_for(br.close(), 8)
+            except Exception:
+                pass
+
+
+FOX_ALIVE = "alive"          # server answers; the hang was page-level
+FOX_RESTARTED = "restarted"  # a fresh server is up
+FOX_DEAD = "dead"            # no usable server
+
+
+async def _fox_healthy(gen_before: int) -> str:
+    """Decide whether the shared server needs replacing, and replace it at
+    most once per hang generation.
+
+    Restarting tears down the connection every in-flight account is holding,
+    so a probe runs first: if the server still answers, a single account's
+    hung page is that account's problem and the other contexts are left alone.
+    """
+    global _FOX_GEN, _FOX_DOWN_UNTIL
+    async with _FOX_LOCK:
+        if _FOX_GEN != gen_before:
+            return FOX_RESTARTED      # somebody already replaced it
+        if await _fox_probe():
+            return FOX_ALIVE
+        _FOX_GEN += 1
+        await chromedrv.drop_shared()
+        if (os.environ.get("CAMOUFOX_WS") or "").strip():
+            _FOX_DOWN_UNTIL = time.monotonic() + FOX_DOWN_COOLDOWN
+            return FOX_DEAD           # external server, nothing to restart
+        print("[FOX] browser khong tra loi -> khoi dong lai server")
+        for i in (1, 2):
+            await asyncio.to_thread(_fox_reset)
+            up = await asyncio.to_thread(ensure_foxserve, HEADLESS, 40.0)
+            if up:
+                # A server that has only just written its endpoint still needs
+                # a moment before it serves; do not judge it on one probe.
+                for j in (1, 2, 3):
+                    if await _fox_probe():
+                        _FOX_DOWN_UNTIL = 0.0
+                        print("[FOX] server hoi phuc")
+                        return FOX_RESTARTED
+                    await asyncio.sleep(2.0 * j)
+            print(f"[FOX] khoi dong lai that bai (lan {i})")
+        _FOX_DOWN_UNTIL = time.monotonic() + FOX_DOWN_COOLDOWN
+        print("[FOX] server khong hoi phuc -> acc sau launch browser rieng")
+        return FOX_DEAD
+
+
+async def _bounded(fn, timeout=OPEN_TIMEOUT):
+    """Run fn() under the open timeout. A hang leaves the underlying call
+    running; its late result or exception is retrieved so playwright does not
+    report an unretrieved TargetClosedError when the browser dies under it."""
+    task = asyncio.ensure_future(fn())
+
+    def _drain(t):
+        if not t.cancelled():
+            t.exception()
+
+    task.add_done_callback(_drain)
+    return await asyncio.wait_for(asyncio.shield(task), timeout)
+
+
+async def _open_page(rand_name, proxy, net_locale, net_tz):
+    """Return (browser, context, page), or None when the browser cannot be
+    opened. A hang restarts the shared server once and retries; if it keeps
+    hanging, the account launches its own browser so one dead server cannot
+    burn the rest of the batch."""
+    global _FOX_DOWN_UNTIL
+    stage = 2 if time.monotonic() < _FOX_DOWN_UNTIL else 0
+    while True:
+        use_shared = stage < 2
+        gen = chromedrv.shared_gen()
+        browser = context = None
+        step = "browser"
+        # A cold private launch takes far longer than a reconnect and has no
+        # server that could be wedged, so it gets its own budget.
+        limit = OPEN_TIMEOUT if use_shared else LAUNCH_TIMEOUT
+        try:
+            browser = await _bounded(
+                lambda: open_browser(HEADLESS, use_shared=use_shared), limit)
+            if use_shared and not browser._shared:
+                # open_chrome fell back to a private launch, so the server is
+                # unreachable: repair it instead of degrading every account.
+                try:
+                    await asyncio.wait_for(browser.close(), 8)
+                except Exception:
+                    pass
+                res = await _fox_healthy(gen) if stage == 0 else FOX_DEAD
+                stage = 1 if res == FOX_RESTARTED else 2
+                continue
+            step = "context"
+            kw = {}
+            if proxy:
+                kw = {"proxy": proxy, "locale": net_locale,
+                      "timezone_id": net_tz}
+            else:
+                _g = await _exit_locale_tz()
+                if _g:
+                    kw = {"locale": _g[0], "timezone_id": _g[1]}
+                    print(f"[NET] {rand_name} tz={_g[1]} locale={_g[0]}")
+            context = await _bounded(lambda: browser.new_context(**kw))
+            step = "page"
+            await _strip_cf_csp(context)
+            page = await _bounded(context.new_page)
+            return browser, context, page
+        except asyncio.TimeoutError:
+            print(f"[FOX] {rand_name} {step} treo {limit}s "
+                  f"(shared={use_shared})")
+            if browser is not None:
+                try:
+                    await asyncio.wait_for(browser.close(), 8)
+                except Exception:
+                    pass
+            if not use_shared:
+                return None
+            # Alive: the server is fine and only this page hung -> go private
+            # and leave the other accounts' contexts alone. Restarted: retry
+            # once against the fresh server. Dead: private browser.
+            res = await _fox_healthy(gen) if stage == 0 else FOX_DEAD
+            stage = 1 if res == FOX_RESTARTED else 2
+        except Exception as e:
+            print(f"[FOX] {rand_name} mo browser loi: {type(e).__name__}: {e}")
+            if browser is not None:
+                try:
+                    await asyncio.wait_for(browser.close(), 8)
+                except Exception:
+                    pass
+            if not use_shared:
+                return None
+            # A cached connection whose server died raises here rather than
+            # hanging, and would otherwise be rebuilt private for every
+            # account while the shared server stays broken.
+            res = await _fox_healthy(gen) if stage == 0 else FOX_DEAD
+            stage = 1 if res == FOX_RESTARTED else 2
+
+
 TOKEN_FILE = "tokens.txt"
 ACCOUNT_FILE = "accounts.txt"
 
@@ -592,10 +808,13 @@ async def _human_type(loc, text: str, lo: int, hi: int) -> None:
         except Exception:
             pass
     try:
-        await loc.press("Control+a")
-        await loc.press("Delete")
+        await loc.fill("")
     except Exception:
-        pass
+        try:
+            await loc.press("Meta+a" if sys.platform == "darwin" else "Control+a")
+            await loc.press("Delete")
+        except Exception:
+            pass
     try:
         await loc.press_sequentially(text, delay=random.randint(lo, hi))
         return
@@ -1057,6 +1276,18 @@ def _nine_call(path: str, method: str = "GET", body: dict | None = None,
                timeout: float = 15.0):
     data = json.dumps(body).encode() if body is not None else None
     headers = {"Accept": "application/json"}
+    # omniroute's management routes require the per-install CLI token; sending
+    # neither header made every add-key call fail with HTTP 401. Match the
+    # panel's router_call(): both aliases, because builds differ on which one
+    # they accept.
+    try:
+        import usage_watch as _uw
+        _tok = _uw.cli_token()
+    except Exception:
+        _tok = ""
+    if _tok:
+        headers["x-omniroute-cli-token"] = _tok
+        headers["x-9r-cli-token"] = _tok
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(NINE_URL + path, data=data, method=method,
@@ -1107,6 +1338,43 @@ def _nine_add_key(name: str, key: str) -> tuple:
         return False, f"HTTP {e.code} {body}"
     except Exception as e:
         LOG.exc("[NINE] %s add key raised", name)
+        return False, type(e).__name__
+
+
+def _gateway_ingest_key(name: str, key: str) -> tuple[bool, str]:
+    gw = (os.environ.get("GATEWAY_URL") or "").strip()
+    secret = (os.environ.get("GATEWAY_INGEST_SECRET") or "").strip()
+    if not gw or not secret:
+        return False, "unset"
+    # Only send base_url when configured: an omitted field keeps the value the
+    # gateway already stores for a re-sent key, and lets new keys fall back to
+    # the gateway's INGEST_BASE_URL. Sending NINE_URL unconditionally would
+    # rewrite every existing row to 127.0.0.1, which Vercel cannot reach.
+    base_url = (os.environ.get("GATEWAY_UPSTREAM_BASE_URL") or "").strip()
+    payload_obj: dict = {"keys": [key], "label": name}
+    if base_url:
+        payload_obj["base_url"] = base_url
+    payload = json.dumps(payload_obj).encode()
+    try:
+        req = urllib.request.Request(
+            gw.rstrip("/") + "/api/ingest/upstreams", data=payload, method="POST",
+            headers={"Content-Type": "application/json",
+                     "x-ingest-secret": secret})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            body = r.read().decode("utf-8", "replace")
+        if '"ok":true' not in body.replace(" ", ""):
+            LOG.warn("[GW] %s ingest returned a non-ok body: %.120s", name, body)
+            return False, "bad-body"
+        return True, "ok"
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read().decode("utf-8", "replace")[:120]
+        except Exception:
+            body = ""
+        LOG.warn("[GW] %s ingest key failed: HTTP %s %s", name, e.code, body)
+        return False, f"HTTP {e.code} {body}".strip()
+    except Exception as e:
+        LOG.warn("[GW] %s ingest key raised: %s", name, type(e).__name__)
         return False, type(e).__name__
 
 
@@ -1383,6 +1651,7 @@ async def _create_key(page, rand_name):
 
 
 async def register_one(conn, semaphore, pool, ipbad=None):
+    global NET_MODE
     async with semaphore:
         rand_name = gen_random_string(10)
         password = PASSWORD if not ONE_PASSWORD else gen_password()
@@ -1391,15 +1660,23 @@ async def register_one(conn, semaphore, pool, ipbad=None):
         if MAIL_PROVIDER == "custom":
             email = f"{rand_name}@{DOMAIN}"
         else:
-            try:
-                box = await asyncio.to_thread(
-                    tempmail.new, MAIL_PROVIDER, rand_name, password)
+            last_err = None
+            email = ""
+            for prov in tempmail.chain(MAIL_PROVIDER):
+                try:
+                    box = await asyncio.to_thread(tempmail.new, prov, rand_name, password)
+                except Exception as e:
+                    last_err = e
+                    continue
                 email, mail_token = box.email, box
-                if MAIL_PROVIDER == "random":
+                if prov != MAIL_PROVIDER:
+                    print(f"[MAIL] {rand_name} {MAIL_PROVIDER} fail -> {prov}")
+                elif MAIL_PROVIDER == "random":
                     print(f"[MAIL] {rand_name} random -> {box.provider}")
-            except Exception as e:
-                print(f"[MAIL] {rand_name} {MAIL_PROVIDER} fail "
-                      f"({type(e).__name__}: {e}) -> fallback {WORKER_API} @{DOMAIN}")
+                break
+            if not email:
+                print(f"[MAIL] {rand_name} hết provider ({last_err!r}) -> "
+                      f"fallback {WORKER_API or 'chưa cấu hình'} @{DOMAIN}")
                 email = f"{rand_name}@{DOMAIN}"
 
         print(f"[REG] {rand_name} <{email}>")
@@ -1412,7 +1689,8 @@ async def register_one(conn, semaphore, pool, ipbad=None):
         browser = None
         context = None
         page = None
-        st = {"browser": None, "context": None, "last": time.monotonic()}
+        st = {"browser": None, "context": None, "last": time.monotonic(),
+              "task": asyncio.current_task()}
 
         def _tick():
             st["last"] = time.monotonic()
@@ -1432,6 +1710,11 @@ async def register_one(conn, semaphore, pool, ipbad=None):
                             except Exception:
                                 pass
                     st["closed"] = True
+                    # Closing the browser is not enough: a page call that was in
+                    # flight can hang forever, and gather() then never returns.
+                    task = st.get("task")
+                    if task is not None and not task.done():
+                        task.cancel()
                     return
 
         wd = asyncio.create_task(_watchdog())
@@ -1451,30 +1734,39 @@ async def register_one(conn, semaphore, pool, ipbad=None):
                     net_locale, net_tz = _g
                 print(f"[NET] {rand_name} v6 {proxy['server'] if proxy else 'direct'} "
                       f"| {net_locale} {net_tz}")
+            elif NET_MODE == "ckey":
+                p = await asyncio.to_thread(ckeyproxy.pick, PROXY_PER_IP)
+                if p:
+                    proxy = ckeyproxy.playwright(p)
+                    _g = await asyncio.to_thread(ckeyproxy.locale_tz, p["ip"])
+                    if _g:
+                        net_locale, net_tz = _g
+                    print(f"[NET] {rand_name} ckey {p['server']} "
+                          f"{p['carrier']} {p['location']} | {net_locale} {net_tz}")
+                else:
+                    print(f"[NET] {rand_name} ckey hết proxy -> thử lại sau")
+                    reason = "no_proxy"
             elif NET_MODE == "express":
                 print(f"[NET] {rand_name} express {vpn_state['region']}")
             else:
                 print(f"[NET] {rand_name} direct")
 
             if reason is None:
-                browser = await asyncio.wait_for(open_browser(HEADLESS), timeout=ACC_TIMEOUT)
-                st["browser"] = browser
-                if proxy:
-                    context = await browser.new_context(
-                        proxy=proxy, locale=net_locale, timezone_id=net_tz)
+                # A long-lived shared Camoufox server can stop answering
+                # new_context/new_page without erroring. _open_page bounds each
+                # step, restarts the server once, and only gives up after a
+                # private-browser fallback also fails.
+                opened = await asyncio.wait_for(
+                    _open_page(rand_name, proxy, net_locale, net_tz),
+                    timeout=ACC_TIMEOUT)
+                if opened is None:
+                    print(f"[FOX] {rand_name} không mở được browser -> bỏ acc này")
+                    reason = "browser_hang"
                 else:
-                    _g = await _exit_locale_tz()
-                    if _g:
-                        context = await browser.new_context(
-                            locale=_g[0], timezone_id=_g[1])
-                        print(f"[NET] {rand_name} tz={_g[1]} locale={_g[0]}")
-                    else:
-                        context = await browser.new_context()
-                st["context"] = context
-                await _strip_cf_csp(context)
-                page = await context.new_page()
-                _tick()
-                print(f"[REG] {rand_name} browser mở")
+                    browser, context, page = opened
+                    st["browser"], st["context"] = browser, context
+                    _tick()
+                    print(f"[REG] {rand_name} browser mở")
 
             if ipbad is not None and ipbad.is_set():
                 reason = "ip_bad_skip"
@@ -1730,10 +2022,17 @@ async def register_one(conn, semaphore, pool, ipbad=None):
             print(f"[STOP] {rand_name} bỏ giữa chừng")
             reason = "stopped"
         except Exception as e:
-            print(f"[REG] {rand_name} error: {type(e).__name__}: {e}")
-            LOG.exc(f"[REG] {rand_name} crashed")
-            print(f"[LOG] {rand_name} traceback -> {LOG.path}")
-            reason = reason or f"error: {type(e).__name__}"
+            name = type(e).__name__
+            # A restarted server closes every context it was holding; that is
+            # not this account's fault, so retry it instead of failing it.
+            if "TargetClosedError" in name or "has been closed" in str(e):
+                print(f"[REG] {rand_name} context chết (server restart) -> thử lại")
+                reason = reason or "browser_closed"
+            else:
+                print(f"[REG] {rand_name} error: {name}: {e}")
+                LOG.exc(f"[REG] {rand_name} crashed")
+                print(f"[LOG] {rand_name} traceback -> {LOG.path}")
+                reason = reason or f"error: {name}"
         finally:
             code0 = (reason or "").split(":")[0].strip()
             if ipbad is not None and (code0 in IP_ROTATE
@@ -1769,6 +2068,12 @@ async def register_one(conn, semaphore, pool, ipbad=None):
                         _nine_add_key, rand_name, api_key)
                     print(f"[NINE] {rand_name} "
                           f"{'thêm vào 9router ok' if nok else 'lỗi: ' + nwhy}")
+                gok, gwhy = await asyncio.to_thread(
+                    _gateway_ingest_key, rand_name, api_key)
+                if gok or gwhy not in ("unset",):
+                    print(f"[GW] {rand_name} "
+                          + ("key pushed to gateway" if gok
+                             else "skip: " + gwhy))
                 if UI is not None:
                     UI.finish(True)
             else:
@@ -1864,7 +2169,7 @@ async def _net_guard():
 
 
 async def main():
-    global UI
+    global UI, NET_MODE
     if not reset_outputs():
         print("[START] không xoá được tokens.txt/accounts.txt (đang bị giữ?) -> dừng")
         return
@@ -1883,8 +2188,36 @@ async def main():
                 UI.draw()
         ticker = asyncio.create_task(_tick_ui())
 
+    prober = None
     if not (os.environ.get("CAMOUFOX_WS") or "").strip():
-        await asyncio.to_thread(ensure_foxserve, HEADLESS)
+        up = await asyncio.to_thread(ensure_foxserve, HEADLESS)
+        # A server can accept TCP and a WS attach and still never answer
+        # new_context/new_page; every account then burns a full open timeout
+        # and the batch loops on "browser_hang". Prove it can open a context
+        # and a page, and replace it once when it cannot.
+        if up and not await _fox_probe():
+            print("[FOX] health check failed -> restart server")
+            await _fox_healthy(chromedrv.shared_gen())
+
+        async def _fox_reprobe():
+            while True:
+                await asyncio.sleep(FOX_REPROBE_INTERVAL)
+                if _stop_requested():
+                    return
+                if _FOX_LOCK.locked():
+                    continue        # an account already opened/recovered
+                gen = chromedrv.shared_gen()
+                if await _fox_probe():
+                    continue
+                print("[FOX] định kỳ: server không trả lời -> khởi động lại")
+                await _fox_healthy(gen)
+        prober = asyncio.create_task(_fox_reprobe())
+
+    if NET_MODE == "express":
+        _avail = getattr(vpn, "available", None)
+        if callable(_avail) and not await asyncio.to_thread(_avail):
+            print("[VPN] no VPN CLI/backend found -> falling back to net=direct")
+            NET_MODE = "direct"
 
     print(f"[START] Total: {TOTAL_ACCOUNTS} | Concurrent: {CONCURRENT_TASKS} | "
           f"Net: {NET_MODE} | Headless: {HEADLESS} | Browser: fox")
@@ -1894,10 +2227,22 @@ async def main():
     if NET_MODE in ("express", "direct"):
         HOME_IP["ip"] = await asyncio.to_thread(vpn.public_ip4)
         vprep = await asyncio.to_thread(vpn.prepare)
-        guard = asyncio.create_task(_net_guard())
+        _vavail = getattr(vpn, "available", None)
+        if callable(_vavail) and await asyncio.to_thread(_vavail):
+            guard = asyncio.create_task(_net_guard())
+        _vdesc = ""
+        if callable(getattr(vpn, "describe", None)):
+            _backend = getattr(vpn, "backend", None)
+            try:
+                _bval = (await asyncio.to_thread(_backend)
+                         if callable(_backend) else None)
+                _dval = await asyncio.to_thread(vpn.describe)
+                _vdesc = f" backend={_bval or '?'} desc={_dval}"
+            except Exception:
+                pass
         print(f"[VPN] state={vpn.state()} netlock={vpn.networklock() or '?'} "
               f"ip={vpn.current_ip() or 'không có mạng!'} "
-              f"ip_nha={HOME_IP['ip'] or '?'}")
+              f"ip_nha={HOME_IP['ip'] or '?'}{_vdesc}")
 
     try:
         per_ip = max(1, ACCS_PER_IP)
@@ -1982,7 +2327,10 @@ async def main():
                     elif code == "signup_failed":
                         sf_bad += 1
                     if tries + 1 < MAX_TRIES and attempts < max_attempts:
-                        slots.append(tries + 1)
+                        if code in BROWSER_RETRY:
+                            slots.insert(0, tries + 1)
+                        else:
+                            slots.append(tries + 1)
                         if UI is not None:
                             UI.requeue(code)
                 if region_dead:
@@ -2003,7 +2351,10 @@ async def main():
             while slots and attempts < max_attempts:
                 if _stop_requested():
                     break
-                if attempts:
+                # nest/v6 rotates per account through v6proxy.pick(); there is
+                # no pool object unless one was wired in, and dereferencing it
+                # blindly crashed the whole batch after the first IP block.
+                if attempts and pool is not None:
                     if not await pool.force_rotate():
                         print("[NET] không lấy được IP mới -> thử lại sau 5s")
                         await asyncio.sleep(5)
@@ -2030,7 +2381,7 @@ async def main():
                     if code in IP_ROTATE:
                         ip_bad += 1
                     if tries + 1 < MAX_TRIES and attempts < max_attempts:
-                        if code in IP_ROTATE:
+                        if code in IP_ROTATE or code in BROWSER_RETRY:
                             slots.insert(0, tries + 1)
                         else:
                             slots.append(tries + 1)
@@ -2053,28 +2404,50 @@ async def main():
                 jobs = slots[:batch]
                 slots = slots[batch:]
                 attempts += batch
-                ipbad = None if NET_MODE == "v6" else asyncio.Event()
+                ipbad = None if NET_MODE in ("v6", "ckey") else asyncio.Event()
                 tasks = [register_one(conn, semaphore, pool, ipbad)
                          for _ in range(batch)]
                 results = await asyncio.gather(*tasks, return_exceptions=True)
                 quota_hits = 0
+                ckey_bad = no_proxy = 0
                 for r, tries in zip(results, jobs):
                     code = (r.split(":")[0].strip()
                             if isinstance(r, str) else "error")
                     if code == "live":
                         continue
-                    if code == "too_many_signups":
-                        quota_hits += 1
                     if code == "stopped":
                         print("[STOP] bỏ acc còn lại của batch")
                         break
+                    if NET_MODE == "ckey":
+                        if code == "no_proxy":
+                            no_proxy += 1
+                        elif code not in BROWSER_RETRY:
+                            # A browser restart is not evidence against the IP.
+                            ckey_bad += 1
+                    if code == "too_many_signups":
+                        quota_hits += 1
                     if tries + 1 < MAX_TRIES and attempts < max_attempts:
-                        slots.append(tries + 1)
+                        # A failed ckey attempt is usually an IP block: retry it
+                        # first, on the fresh proxy the next batch picks up.
+                        (slots.insert(0, tries + 1) if NET_MODE == "ckey"
+                         else slots.append(tries + 1))
                         if UI is not None:
                             UI.requeue(code)
+                if NET_MODE == "ckey" and ckey_bad:
+                    await asyncio.to_thread(ckeyproxy.invalidate)
+                    print(f"[NET] ckey {ckey_bad} acc lỗi -> xoay proxy, "
+                          f"chạy lại trước")
+                if no_proxy:
+                    print(f"[NET] ckey {no_proxy} acc chưa có proxy -> nghỉ 20s")
+                    await asyncio.sleep(20)
                 print(f"[BATCH] còn {len(slots)}/{TOTAL_ACCOUNTS} "
-                      f"(direct, lần thử {attempts})")
-                if quota_hits:
+                      f"({NET_MODE}, lần thử {attempts})")
+                if quota_hits and NET_MODE == "ckey":
+                    # The quota belongs to the exit IP; the batch already asked
+                    # for a new proxy above, so just let it cool off.
+                    print("[QUOTA] ckey: quota theo IP proxy -> xoay proxy, thu lai")
+                    await asyncio.sleep(20)
+                elif quota_hits:
                     quota_streak += 1
                     wait_s = min(900, 180 * quota_streak)
                     if quota_streak >= 4:
@@ -2098,18 +2471,18 @@ async def main():
             conn.close()
         except Exception:
             pass
+        if prober is not None:
+            prober.cancel()
+            try:
+                await prober
+            except BaseException:
+                pass
         try:
             await release_shared()
         except Exception:
             pass
         if (os.environ.get("REG_FOX_KEEP") or "1").strip() == "0":
-            meta = _fox_meta()
-            if meta:
-                _fox_kill(meta.get("pid"))
-                try:
-                    os.remove(FOX_WS_FILE)
-                except OSError:
-                    pass
+            await asyncio.to_thread(_fox_reset)
 
     if UI is not None:
         UI.summary()
@@ -2150,6 +2523,7 @@ def _interactive_setup():
         ("direct  — đi thẳng VPN hiện tại", "direct"),
         ("express — tự đổi region ExpressVPN", "express"),
         ("v6      — xoay IPv6 local", "v6"),
+        ("ckey    — proxy xoay ckey.vn (IP VN)", "ckey"),
     ], NET_MODE)
     per_ip = _ask_int("Số acc dùng chung 1 IP", ACCS_PER_IP)
     if per_ip < 1:

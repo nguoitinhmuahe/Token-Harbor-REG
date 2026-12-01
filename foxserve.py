@@ -36,11 +36,22 @@ def main() -> None:
     opts_path = Path(tempfile.gettempdir()) / "camoufox_server_opts.json"
     opts_path.write_text(json.dumps(opts), encoding="utf-8")
 
+    # launch_options() does a live geoip lookup; a single DNS flake raises
+    # InvalidIP and would otherwise kill the whole restart attempt.
     code = (
-        "import json\n"
+        "import json, time\n"
         "from camoufox.server import launch_server\n"
         f"opts = json.load(open(r'{opts_path}', encoding='utf-8'))\n"
-        "launch_server(**opts)\n"
+        "for i in range(4):\n"
+        "    try:\n"
+        "        launch_server(**opts)\n"
+        "        break\n"
+        "    except Exception as e:\n"
+        "        print(f'[foxserve] launch loi ({type(e).__name__}: {e}) "
+        "-> thu lai', flush=True)\n"
+        "        time.sleep(3)\n"
+        "else:\n"
+        "    raise SystemExit(1)\n"
     )
 
     print(f"[foxserve] launching Camoufox server (headless={headless})...", flush=True)
@@ -64,7 +75,8 @@ def main() -> None:
                     ws = m.group(0).rstrip(".,'\"")
                     WS_FILE.write_text(
                         json.dumps({"ws": ws, "headless": headless,
-                                    "pid": proc.pid}),
+                                    "pid": proc.pid,
+                                    "supervisor": os.getpid()}),
                         encoding="utf-8")
                     wrote = True
                     print(f"[foxserve] ready -> {ws}", flush=True)
