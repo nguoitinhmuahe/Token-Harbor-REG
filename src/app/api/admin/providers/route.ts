@@ -8,7 +8,7 @@ import type { AuthStyle, Provider, UpstreamStatus } from "@/lib/types";
 export const dynamic = "force-dynamic";
 
 const COLUMNS =
-  "id, name, slug, base_url, auth_style, chat_path, notes, is_active, created_at";
+  "id, name, slug, base_url, auth_style, chat_path, notes, proxy_urls, is_active, created_at";
 
 const MAX_NAME = 100;
 const MAX_SLUG = 64;
@@ -96,6 +96,30 @@ function normalizePath(value: string, fallback: string): string | null {
   if (/\s/.test(raw)) return null;
   const path = raw.startsWith("/") ? raw : `/${raw}`;
   return path.replace(/\/{2,}/g, "/");
+}
+
+// Array or newline/comma string -> trimmed, de-duplicated http(s) URLs.
+function normalizeProxyUrls(value: unknown): string[] | null {
+  if (value === null) return [];
+  let entries: unknown[];
+  if (Array.isArray(value)) entries = value;
+  else if (typeof value === "string") entries = value.split(/[\r\n,]+/);
+  else return null;
+
+  const urls: string[] = [];
+  for (const entry of entries) {
+    if (typeof entry !== "string") continue;
+    const raw = entry.trim();
+    if (raw.length === 0 || urls.includes(raw)) continue;
+    try {
+      const url = new URL(raw);
+      if (url.protocol !== "http:" && url.protocol !== "https:") continue;
+    } catch {
+      continue;
+    }
+    urls.push(raw);
+  }
+  return urls;
 }
 
 function slugify(name: string): string {
@@ -210,6 +234,15 @@ export async function POST(req: Request): Promise<NextResponse> {
 
   const notes = trimmed(body.notes, MAX_NOTES) || null;
 
+  let proxyUrls: string[] = [];
+  if ("proxy_urls" in body) {
+    const parsed = normalizeProxyUrls(body.proxy_urls);
+    if (parsed === null) {
+      return fail("proxy_urls must be an array or a newline/comma separated string.", 400);
+    }
+    proxyUrls = parsed;
+  }
+
   const db = createServiceClient();
   const { data, error } = await db
     .from("providers")
@@ -220,6 +253,7 @@ export async function POST(req: Request): Promise<NextResponse> {
       auth_style: authStyle,
       chat_path: chatPath,
       notes,
+      proxy_urls: proxyUrls,
       is_active: isActive,
     })
     .select(COLUMNS)

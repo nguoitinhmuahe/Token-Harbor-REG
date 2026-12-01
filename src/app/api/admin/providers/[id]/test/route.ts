@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { isAdmin } from "@/lib/auth";
+import { hostAllowed } from "@/lib/egress";
 import { createSupabaseServer } from "@/lib/supabase/ssr";
 import { createServiceClient } from "@/lib/supabase/server";
 import { upstreamHeaders, upstreamUrl } from "@/lib/gateway";
@@ -12,15 +13,13 @@ function reply(payload: Record<string, unknown>, status = 200) {
   return NextResponse.json(payload, { status, headers: { "cache-control": "no-store" } });
 }
 
-// Keep the existing probe's host policy; reject redirects so credentials never cross origins.
+// Keep the existing probe's host policy (src/lib/egress.ts, so IP literals like
+// IPv4-mapped metadata addresses are range-checked, not string-matched); reject
+// redirects so credentials never cross origins.
 function allowedUrl(value: string): boolean {
   const url = new URL(value);
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return false;
-  const host = url.hostname.toLowerCase();
-  if (host.startsWith("169.254.") || host === "[::ffff:a9fe:a9fe]") return false;
-  const allow = (process.env.UPSTREAM_HOST_ALLOWLIST ?? "")
-    .split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean);
-  return !allow.length || allow.some((entry) => host === entry || host.endsWith(`.${entry}`));
+  return hostAllowed(url.hostname);
 }
 
 export async function POST(_request: Request, context: { params: Promise<{ id: string }> }) {

@@ -15,7 +15,7 @@ export const metadata: Metadata = {
 };
 
 const COLUMNS =
-  "id, name, slug, base_url, auth_style, chat_path, notes, is_active, created_at";
+  "id, name, slug, base_url, auth_style, chat_path, notes, proxy_urls, is_active, created_at";
 
 const STATUSES: readonly UpstreamStatus[] = [
   "healthy",
@@ -32,6 +32,7 @@ interface RawProvider {
   auth_style: AuthStyle;
   chat_path: string;
   notes: string | null;
+  proxy_urls: string[] | null;
   is_active: boolean;
   created_at: string;
 }
@@ -103,6 +104,9 @@ export default async function AdminProvidersPage({
     slug: row.slug,
     base_url: row.base_url,
     auth_style: row.auth_style,
+    chat_path: row.chat_path,
+    notes: row.notes,
+    proxy_urls: row.proxy_urls,
     is_active: row.is_active,
     counts: counts[row.id] ?? emptyCounts(),
   }));

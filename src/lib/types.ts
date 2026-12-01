@@ -109,6 +109,7 @@ export interface Provider {
   auth_style: AuthStyle;
   chat_path: string;
   notes: string | null;
+  proxy_urls: string[] | null;
   is_active: boolean;
   created_at: string;
 }

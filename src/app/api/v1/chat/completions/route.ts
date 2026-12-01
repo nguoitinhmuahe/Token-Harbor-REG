@@ -1,3 +1,4 @@
+import { nativeAnthropic, chatToAnthropic, relayAnthropic } from "@/lib/anthropic-upstream";
 import { NextResponse } from "next/server";
 import {
   authenticate,
@@ -5,12 +6,14 @@ import {
   enforceRpm,
   markUpstreamFailure,
   markUpstreamSuccess,
+  noUpstreamReason,
   pickUpstream,
   recordUsage,
   upstreamHeaders,
   upstreamUrl,
   type RoutedUpstream,
 } from "@/lib/gateway";
+import { fetchUpstream } from "@/lib/egress";
 import { cors, jsonError } from "@/lib/http";
 import { priceFor, resolveModel } from "@/lib/models";
 import { estimateMessageTokens, estimateTokens } from "@/lib/tokens";
@@ -166,18 +169,25 @@ export async function POST(req: Request): Promise<Response> {
   let lastUpstream: RoutedUpstream | null = null;
   // Leave room inside maxDuration for failover attempts and the JSON error reply.
   const deadline = startedAt + DEADLINE_MS;
+  const route = {
+    providerId: model.provider_id ?? null,
+    keyId: model.upstream_key_id ?? null,
+  };
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
     if (req.signal.aborted) return jsonError("invalid_request_error", "Request cancelled.", 499);
     const remaining = deadline - Date.now();
     if (remaining < MIN_ATTEMPT_MS) break;
-    const upstream = await pickUpstream(excluded, {
-      providerId: model.provider_id ?? null,
-      keyId: model.upstream_key_id ?? null,
-    });
+    const upstream = await pickUpstream(excluded, route);
     if (!upstream) break;
     excluded.add(upstream.id);
     lastUpstream = upstream;
+    const native = nativeAnthropic(upstream);
+    let requestPayload: Record<string, unknown> = payload;
+    if (native) {
+      try { requestPayload = chatToAnthropic(body, model.upstream_model); }
+      catch (error) { return jsonError("invalid_request_error", error instanceof Error ? error.message : "Unsupported request.", 400); }
+    }
     await bumpUpstream(upstream.id);
 
     // Timeout covers time-to-headers only: a long SSE body must not be cut
@@ -194,13 +204,14 @@ export async function POST(req: Request): Promise<Response> {
 
     let response: Response;
     try {
-      response = await fetch(upstreamUrl(upstream, "chat/completions"), {
+      response = await fetchUpstream(upstreamUrl(upstream, "chat/completions"), {
         method: "POST",
-        headers: upstreamHeaders(upstream, "openai"),
-        body: JSON.stringify(payload),
+        headers: { ...upstreamHeaders(upstream, native ? "anthropic" : "openai"),
+          ...(native ? { accept: stream ? "text/event-stream" : "application/json", ...(req.headers.get("anthropic-beta") ? { "anthropic-beta": req.headers.get("anthropic-beta")! } : {}) } : {}) },
+        body: JSON.stringify(requestPayload),
         signal: controller.signal,
         cache: "no-store",
-      });
+      }, { proxyUrls: upstream.provider?.proxy_urls ?? null });
     } catch {
       cleanup();
       if (req.signal.aborted) return jsonError("invalid_request_error", "Request cancelled.", 499);
@@ -218,6 +229,12 @@ export async function POST(req: Request): Promise<Response> {
       cleanup();
       await markUpstreamFailure(upstream.id, response.status);
       continue;
+    }
+
+    if (native) {
+      return relayAnthropic({ response, cleanup, upstream, model, auth, startedAt,
+        promptTokens: estimateMessageTokens(body.messages), chat: true,
+        includeUsage: (body.stream_options as { include_usage?: boolean } | undefined)?.include_usage === true }, stream);
     }
 
     if (stream && response.ok && response.body) {
@@ -248,6 +265,9 @@ export async function POST(req: Request): Promise<Response> {
 
   const status = lastStatus === 0 ? 502 : lastStatus;
   let message = "No upstream provider could serve this request.";
+  // No attempt was made: the pool had no eligible key, so there is no upstream
+  // error to relay. Report the key state instead of the bare fallback.
+  if (excluded.size === 0) message = await noUpstreamReason(route);
   if (lastBody) {
     try {
       const parsed = JSON.parse(lastBody) as { error?: { message?: unknown } };

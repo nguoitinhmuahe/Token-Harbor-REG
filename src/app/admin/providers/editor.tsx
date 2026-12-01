@@ -41,6 +41,9 @@ export interface ProviderRow {
   slug: string;
   base_url: string;
   auth_style: AuthStyle;
+  chat_path: string;
+  notes: string | null;
+  proxy_urls: string[] | null;
   is_active: boolean;
   counts: StatusCounts;
 }
@@ -100,6 +103,13 @@ function isHttpUrl(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+function parseProxyUrls(value: string): string[] {
+  return value
+    .split(/[\r\n,]+/)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0 && isHttpUrl(entry));
 }
 
 function KeyCounts({ counts }: { counts: StatusCounts }) {
@@ -350,11 +360,12 @@ export function ProviderEditor({
   const [name, setName] = useState(provider?.name ?? "");
   const [slug, setSlug] = useState(provider?.slug ?? "");
   const [baseUrl, setBaseUrl] = useState(provider?.base_url ?? "");
-  const [chatPath, setChatPath] = useState("/chat/completions");
+  const [chatPath, setChatPath] = useState(provider?.chat_path ?? "/chat/completions");
   const [authStyle, setAuthStyle] = useState<AuthStyle>(
     provider?.auth_style ?? "bearer",
   );
-  const [notes, setNotes] = useState("");
+  const [notes, setNotes] = useState(provider?.notes ?? "");
+  const [proxyUrls, setProxyUrls] = useState((provider?.proxy_urls ?? []).join("\n"));
   const [active, setActive] = useState(provider?.is_active ?? true);
 
   const [saving, setSaving] = useState(false);
@@ -411,6 +422,7 @@ export function ProviderEditor({
       chat_path: normalizedPath,
       auth_style: authStyle,
       notes: trimmedNotes || null,
+      proxy_urls: parseProxyUrls(proxyUrls),
       is_active: active,
     };
 
@@ -483,6 +495,23 @@ export function ProviderEditor({
           />
         </div>
 
+        <div>
+          <Label htmlFor="provider-proxies">proxy_urls — one URL per line</Label>
+          <Textarea
+            id="provider-proxies"
+            value={proxyUrls}
+            onChange={(event) => setProxyUrls(event.target.value)}
+            placeholder="http://user:pass@host:port"
+            spellCheck={false}
+            className="font-mono text-[12px]"
+            rows={3}
+          />
+          <p className="mt-1 text-[11px] text-dim">
+            One proxy URL per line. Calls rotate through them; leave empty for
+            direct egress.
+          </p>
+        </div>
+
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
             <Label htmlFor="provider-chat-path">chat_path</Label>
@@ -496,7 +525,8 @@ export function ProviderEditor({
               maxLength={MAX_PATH}
             />
             <p className="mt-1 text-[11px] text-dim">
-              Appended to the base URL for chat completions.
+              Appended to the base URL. Use /messages for an Anthropic provider
+              with a /v1 base URL; use /chat/completions for OpenAI-compatible providers.
             </p>
           </div>
           <div>

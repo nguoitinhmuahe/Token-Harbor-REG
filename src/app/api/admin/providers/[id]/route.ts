@@ -7,7 +7,7 @@ import type { AuthStyle, Provider } from "@/lib/types";
 export const dynamic = "force-dynamic";
 
 const COLUMNS =
-  "id, name, slug, base_url, auth_style, chat_path, notes, is_active, created_at";
+  "id, name, slug, base_url, auth_style, chat_path, notes, proxy_urls, is_active, created_at";
 
 const MAX_NAME = 100;
 const MAX_SLUG = 64;
@@ -88,6 +88,30 @@ function normalizePath(value: string): string | null {
   return path.replace(/\/{2,}/g, "/");
 }
 
+// Array or newline/comma string -> trimmed, de-duplicated http(s) URLs.
+function normalizeProxyUrls(value: unknown): string[] | null {
+  if (value === null) return [];
+  let entries: unknown[];
+  if (Array.isArray(value)) entries = value;
+  else if (typeof value === "string") entries = value.split(/[\r\n,]+/);
+  else return null;
+
+  const urls: string[] = [];
+  for (const entry of entries) {
+    if (typeof entry !== "string") continue;
+    const raw = entry.trim();
+    if (raw.length === 0 || urls.includes(raw)) continue;
+    try {
+      const url = new URL(raw);
+      if (url.protocol !== "http:" && url.protocol !== "https:") continue;
+    } catch {
+      continue;
+    }
+    urls.push(raw);
+  }
+  return urls;
+}
+
 export async function GET(
   _req: Request,
   context: RouteContext,
@@ -131,6 +155,7 @@ export async function PATCH(
     auth_style?: AuthStyle;
     chat_path?: string;
     notes?: string | null;
+    proxy_urls?: string[];
     is_active?: boolean;
   } = {};
 
@@ -175,6 +200,14 @@ export async function PATCH(
       return fail("notes must be a string or null.", 400);
     }
     patch.notes = body.notes === null ? null : trimmed(body.notes, MAX_NOTES) || null;
+  }
+
+  if ("proxy_urls" in body) {
+    const proxyUrls = normalizeProxyUrls(body.proxy_urls);
+    if (proxyUrls === null) {
+      return fail("proxy_urls must be an array or a newline/comma separated string.", 400);
+    }
+    patch.proxy_urls = proxyUrls;
   }
 
   if ("is_active" in body) {

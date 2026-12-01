@@ -1,3 +1,4 @@
+import { nativeAnthropic, chatToAnthropic, relayAnthropic } from "@/lib/anthropic-upstream";
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import {
@@ -6,6 +7,7 @@ import {
   enforceRpm,
   markUpstreamFailure,
   markUpstreamSuccess,
+  noUpstreamReason,
   pickUpstream,
   recordUsage,
   shouldFailover,
@@ -13,6 +15,7 @@ import {
   upstreamUrl,
   type RoutedUpstream,
 } from "@/lib/gateway";
+import { fetchUpstream } from "@/lib/egress";
 import { anthropicError, cors } from "@/lib/http";
 import { priceFor, resolveModel } from "@/lib/models";
 import { estimateTokens } from "@/lib/tokens";
@@ -459,18 +462,24 @@ export async function POST(req: Request): Promise<Response> {
   let lastBody = "";
   let lastUpstream: RoutedUpstream | null = null;
   const deadline = startedAt + DEADLINE_MS;
+  const route = {
+    providerId: model.provider_id ?? null,
+    keyId: model.upstream_key_id ?? null,
+  };
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
     if (req.signal.aborted) return anthropicError("invalid_request_error", "Request cancelled.", 499);
     const remaining = deadline - Date.now();
     if (remaining < MIN_ATTEMPT_MS) break;
-    const upstream = await pickUpstream(excluded, {
-      providerId: model.provider_id ?? null,
-      keyId: model.upstream_key_id ?? null,
-    });
+    const upstream = await pickUpstream(excluded, route);
     if (!upstream) break;
     excluded.add(upstream.id);
     lastUpstream = upstream;
+    const native = nativeAnthropic(upstream);
+    let requestPayload: Record<string, unknown> = payload;
+    if (native) {
+      requestPayload = { ...body, model: model.upstream_model, stream };
+    }
     await bumpUpstream(upstream.id);
 
     // Headers-only timeout; the SSE body may outlive it.
@@ -486,13 +495,14 @@ export async function POST(req: Request): Promise<Response> {
 
     let response: Response;
     try {
-      response = await fetch(upstreamUrl(upstream, "chat/completions"), {
+      response = await fetchUpstream(upstreamUrl(upstream, "chat/completions"), {
         method: "POST",
-        headers: upstreamHeaders(upstream, "openai"),
-        body: JSON.stringify(payload),
+        headers: { ...upstreamHeaders(upstream, native ? "anthropic" : "openai"),
+          ...(native ? { accept: stream ? "text/event-stream" : "application/json", ...(req.headers.get("anthropic-beta") ? { "anthropic-beta": req.headers.get("anthropic-beta")! } : {}) } : {}) },
+        body: JSON.stringify(requestPayload),
         signal: controller.signal,
         cache: "no-store",
-      });
+      }, { proxyUrls: upstream.provider?.proxy_urls ?? null });
     } catch {
       cleanup();
       if (req.signal.aborted) return anthropicError("invalid_request_error", "Request cancelled.", 499);
@@ -510,6 +520,11 @@ export async function POST(req: Request): Promise<Response> {
       cleanup();
       await markUpstreamFailure(upstream.id, response.status);
       continue;
+    }
+
+    if (native) {
+      return relayAnthropic({ response, cleanup, upstream, model, auth, startedAt,
+        promptTokens, chat: false }, stream);
     }
 
     if (stream && response.ok && response.body) {
@@ -539,6 +554,9 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   let message = "No upstream provider could serve this request.";
+  // No attempt was made: the pool had no eligible key, so report the key state
+  // instead of the bare fallback.
+  if (excluded.size === 0) message = await noUpstreamReason(route);
   if (lastBody) {
     try {
       const parsed = JSON.parse(lastBody) as { error?: { message?: unknown } };

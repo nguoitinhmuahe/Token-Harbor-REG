@@ -131,6 +131,7 @@ interface ProviderBits {
   auth_style: "bearer" | "x-api-key";
   chat_path: string;
   is_active: boolean;
+  proxy_urls: string[] | null;
 }
 
 export interface RoutedUpstream extends UpstreamKey {
@@ -138,7 +139,7 @@ export interface RoutedUpstream extends UpstreamKey {
 }
 
 const UPSTREAM_COLUMNS =
-  "id, label, base_url, api_key, quota_check_url, is_active, status, req_used, error_count, cooldown_until, last_checked_at, last_used_at, created_at, provider:providers (base_url, auth_style, chat_path, is_active)";
+  "id, label, base_url, api_key, quota_check_url, is_active, status, req_used, error_count, cooldown_until, last_checked_at, last_used_at, created_at, provider:providers (base_url, auth_style, chat_path, is_active, proxy_urls)";
 
 type RawRow = UpstreamKey & { provider: ProviderBits | ProviderBits[] | null };
 
@@ -317,14 +318,63 @@ export function upstreamHeaders(
   return headers;
 }
 
-export function upstreamUrl(upstream: RoutedUpstream, path: string): string {
+export function joinUrlPath(base: string, suffix: string): string {
   // Join through URL so a stored query string survives on the right side of
   // the appended path (`https://x/v1?api-version=1` must not absorb it).
-  const base = upstream.provider?.base_url ?? upstream.base_url;
-  const suffix = (upstream.provider?.chat_path || path).replace(/^\/+/, "");
   const url = new URL(base);
-  url.pathname = `${url.pathname.replace(/\/+$/, "")}/${suffix}`;
+  const root = url.pathname.replace(/\/+$/, "");
+  const tail = suffix.replace(/^\/+/, "").replace(/\/+$/, "");
+  // A provider saved with the full endpoint in base_url already carries the
+  // suffix; appending it again posts to /v1/chat/completions/chat/completions.
+  url.pathname =
+    !tail || root.toLowerCase().endsWith(`/${tail.toLowerCase()}`)
+      ? root || "/"
+      : `${root}/${tail}`;
   return url.toString();
+}
+
+export function upstreamUrl(upstream: RoutedUpstream, path: string): string {
+  return joinUrlPath(
+    upstream.provider?.base_url ?? upstream.base_url,
+    upstream.provider?.chat_path || path,
+  );
+}
+
+// When the pool yields no key at all, the route has no upstream body to relay
+// and would answer a bare "no upstream" 502. Name the state that blocked it so
+// a quota-exhausted or disabled pin is not mistaken for a gateway bug.
+export async function noUpstreamReason(route?: RouteTarget | null): Promise<string> {
+  if (!route?.keyId) {
+    return "No upstream key for this model is currently usable (cooling down, disabled or marked invalid).";
+  }
+  const db = createServiceClient();
+  type PinRow = {
+    provider_id: string | null;
+    status: string;
+    is_active: boolean;
+    cooldown_until: string | null;
+    provider: { is_active: boolean } | { is_active: boolean }[] | null;
+  };
+  const { data } = await db
+    .from("upstream_keys")
+    .select("provider_id, status, is_active, cooldown_until, provider:providers (is_active)")
+    .eq("id", route.keyId)
+    .maybeSingle<PinRow>();
+  if (!data) return "The model's pinned upstream key no longer exists.";
+  if (route.providerId && data.provider_id !== route.providerId) {
+    return "The model's pinned upstream key does not belong to its provider.";
+  }
+  const provider = Array.isArray(data.provider) ? data.provider[0] : data.provider;
+  if (provider && provider.is_active === false) return "The model's provider is disabled.";
+  if (!data.is_active) return "The model's pinned upstream key is disabled.";
+  if (data.status === "invalid") {
+    return "The model's pinned upstream key was rejected by the upstream (401/403).";
+  }
+  if (data.status === "exhausted") return "The model's pinned upstream key is out of quota.";
+  if (data.cooldown_until && Date.parse(data.cooldown_until) > Date.now()) {
+    return "The model's pinned upstream key is cooling down after an upstream error; retry shortly.";
+  }
+  return "The model's pinned upstream key is unavailable.";
 }
 
 export function shouldFailover(status: number): boolean {

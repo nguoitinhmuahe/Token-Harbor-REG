@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { isAdmin } from "@/lib/auth";
+import { fetchUpstream } from "@/lib/egress";
+import { joinUrlPath } from "@/lib/gateway";
 import { createSupabaseServer } from "@/lib/supabase/ssr";
 import { createServiceClient } from "@/lib/supabase/server";
 import type { UpstreamStatus } from "@/lib/types";
@@ -16,6 +18,7 @@ interface TestRow {
   base_url: string;
   api_key: string;
   quota_check_url: string | null;
+  provider: { proxy_urls: string[] | null } | { proxy_urls: string[] | null }[] | null;
 }
 
 const PROBE_MODEL_FALLBACK = "gpt-4o-mini";
@@ -59,46 +62,9 @@ function classify(httpStatus: number): UpstreamStatus | null {
 }
 
 // Ingest lets any secret holder store an arbitrary URL, and the probe is
-// fetched from inside the deployment: without a policy an ingested
-// `http://169.254.169.254/...` turns the panel into a metadata reader.
-// Streams (the 127.0.0.1 default in INGEST_BASE_URL) are allowed; the
-// link-local range is not. A comma list in UPSTREAM_HOST_ALLOWLIST (matched as
-// exact hosts or dot-suffixes) narrows it further when set.
-function hostAllowed(hostname: string): boolean {
-  const host = hostname.toLowerCase();
-  if (host === "169.254.169.254" || host.startsWith("169.254.")) return false;
-  const allow = (process.env.UPSTREAM_HOST_ALLOWLIST ?? "")
-    .split(",")
-    .map((entry) => entry.trim().toLowerCase())
-    .filter(Boolean);
-  if (allow.length === 0) return true;
-  return allow.some((entry) => host === entry || host.endsWith(`.${entry}`));
-}
-
-// Redirects are followed by hand so every hop is re-checked; fetch's own
-// follow mode would let a public URL 302 to a blocked host.
-async function probeFetch(
-  url: string,
-  init: RequestInit,
-  depth = 0,
-): Promise<Response> {
-  const parsed = new URL(url);
-  if (!hostAllowed(parsed.hostname)) {
-    throw new Error(`host ${parsed.hostname} is not allowed`);
-  }
-  const res = await fetch(parsed, { ...init, redirect: "manual" });
-  const location = res.headers.get("location");
-  if (location && res.status >= 300 && res.status < 400 && depth < 5) {
-    return probeFetch(new URL(location, parsed).toString(), init, depth + 1);
-  }
-  return res;
-}
-
-function joinPath(baseUrl: string, path: string): string {
-  const url = new URL(baseUrl);
-  url.pathname = `${url.pathname.replace(/\/+$/, "")}/${path.replace(/^\/+/, "")}`;
-  return url.toString();
-}
+// fetched from inside the deployment, so it goes through the same egress guard
+// as the serving routes (src/lib/egress.ts): loopback streams are allowed, the
+// link-local/metadata range is not, and UPSTREAM_HOST_ALLOWLIST narrows it.
 
 async function mapLimit<T, R>(
   items: T[],
@@ -125,18 +91,19 @@ async function checkKey(row: TestRow, probeModel: string): Promise<TestResult> {
   const useQuota = Boolean(row.quota_check_url);
   const url = useQuota
     ? (row.quota_check_url as string)
-    : joinPath(row.base_url, "chat/completions");
+    : joinUrlPath(row.base_url, "chat/completions");
   const headers: Record<string, string> = {
     accept: "application/json",
     authorization: `Bearer ${row.api_key}`,
   };
   if (!useQuota) headers["content-type"] = "application/json";
+  const provider = Array.isArray(row.provider) ? (row.provider[0] ?? null) : row.provider;
 
   let httpStatus: number | null = null;
   let detail: string;
 
   try {
-    const res = await probeFetch(url, {
+    const res = await fetchUpstream(url, {
       method: useQuota ? "GET" : "POST",
       headers,
       body: useQuota
@@ -148,7 +115,7 @@ async function checkKey(row: TestRow, probeModel: string): Promise<TestResult> {
           }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
       cache: "no-store",
-    });
+    }, { proxyUrls: provider?.proxy_urls ?? null });
     httpStatus = res.status;
     detail = `${useQuota ? "quota check" : "chat completion"} returned ${res.status}`;
   } catch (error) {
@@ -186,7 +153,7 @@ export async function POST(): Promise<NextResponse> {
 
   const { data, error } = await db
     .from("upstream_keys")
-    .select("id, label, base_url, api_key, quota_check_url")
+    .select("id, label, base_url, api_key, quota_check_url, provider:providers (proxy_urls)")
     .eq("is_active", true)
     .order("created_at", { ascending: true })
     .returns<TestRow[]>();
