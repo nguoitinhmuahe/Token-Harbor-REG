@@ -2,11 +2,14 @@
 
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
 import time
 import urllib.request
+
+WIN = os.name == "nt"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable or "python"
@@ -57,16 +60,22 @@ def listening(port: int) -> bool:
         return False
 
 
+def _popen_extra() -> dict:
+    if WIN:
+        return {"creationflags": 0x08000000 | 0x00000200}
+    return {"start_new_session": True}
+
+
 def holders(port: int) -> list[int]:
     try:
-        if os.name == "nt":
+        if WIN:
             ps = (f"Get-NetTCPConnection -State Listen -LocalPort {port} "
                   "-ErrorAction SilentlyContinue | Select-Object -ExpandProperty "
                   "OwningProcess -Unique")
             r = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
                                capture_output=True, text=True, timeout=30)
             return [int(x) for x in (r.stdout or "").split() if x.strip().isdigit()]
-        r = subprocess.run(["bash", "-lc", f"lsof -ti tcp:{port} 2>/dev/null || true"],
+        r = subprocess.run(["lsof", "-ti", f"tcp:{port}"],
                            capture_output=True, text=True, timeout=30)
         return [int(x) for x in (r.stdout or "").split() if x.strip().isdigit()]
     except Exception:
@@ -75,11 +84,16 @@ def holders(port: int) -> list[int]:
 
 def kill(pid: int) -> None:
     try:
-        if os.name == "nt":
+        if WIN:
             subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
                            capture_output=True, timeout=20)
-        else:
-            os.kill(pid, 9)
+            return
+        os.kill(pid, signal.SIGTERM)
+        time.sleep(0.5)
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
     except Exception:
         pass
 
@@ -87,11 +101,10 @@ def kill(pid: int) -> None:
 def spawn(script: str, extra: dict) -> None:
     env = dict(os.environ)
     env.update(extra)
-    flags = (0x00000008 | 0x00000200) if os.name == "nt" else 0
     try:
         subprocess.Popen([PY, "-u", os.path.join(HERE, script)], cwd=HERE, env=env,
-                         creationflags=flags, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         stdin=subprocess.DEVNULL, **_popen_extra())
         log(f"start {script}")
     except Exception as e:
         log(f"start {script} FAILED: {e!r}")

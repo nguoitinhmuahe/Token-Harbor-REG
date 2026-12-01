@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
+import hmac
 import json
 import os
+import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -13,6 +17,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 BASE = os.environ.get("ROUTER_URL", "http://127.0.0.1:20128").rstrip("/")
 TOKEN = os.environ.get("ROUTER_TOKEN") or ""
@@ -26,10 +31,45 @@ PROVIDER = (os.environ.get("USAGE_PROVIDER") or "a").strip()
 ADOPT = (os.environ.get("USAGE_ADOPT") or "0").strip().lower() in (
     "1", "true", "yes", "on")
 
-HOME = os.environ.get("ROUTER_HOME") or (
-    r"%APPDATA%\9router" if os.name == "nt" else os.path.expanduser("~/.config/9router"))
-DB = os.path.join(os.path.expandvars(HOME), "db", "data.sqlite")
-STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".usage_state.json")
+def _env_path(raw: str) -> Path:
+    return Path(os.path.expandvars(raw)).expanduser()
+
+
+def _home_dir() -> Path:
+    for var in ("ROUTER_HOME", "DATA_DIR"):
+        raw = (os.environ.get(var) or "").strip()
+        if raw:
+            return _env_path(raw)
+    legacy = _env_path("~/.omniroute")
+    if legacy.is_dir():
+        return legacy
+    if os.name == "nt":
+        appdata = os.environ.get("APPDATA") or "~\\AppData\\Roaming"
+        return _env_path(os.path.join(appdata, "omniroute"))
+    if sys.platform == "darwin":
+        fallback = _env_path("~/.config/9router")
+        if fallback.is_dir():
+            return fallback
+        app_support = _env_path("~/Library/Application Support/9router")
+        if app_support.is_dir():
+            return app_support
+        return fallback
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    if xdg:
+        return _env_path(xdg) / "9router"
+    return _env_path("~/.config/9router")
+
+
+def _db_file(home: Path) -> Path:
+    for cand in (home / "storage.sqlite", home / "db" / "data.sqlite"):
+        if cand.exists():
+            return cand
+    return home / "storage.sqlite"
+
+
+HOME = str(_home_dir())
+DB = str(_db_file(Path(HOME)))
+STATE = str(Path(__file__).resolve().parent / ".usage_state.json")
 
 _print_lock = threading.Lock()
 
@@ -39,11 +79,72 @@ def out(*parts):
         print(*parts, flush=True)
 
 
+def _machine_id() -> str:
+    try:
+        if sys.platform == "darwin":
+            r = subprocess.run(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
+                               capture_output=True, text=True, timeout=10)
+            m = re.search(r'"IOPlatformUUID"\s*=\s*"([^"]+)"', r.stdout or "")
+            return m.group(1).lower() if m else ""
+        if os.name == "nt":
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                r"SOFTWARE\Microsoft\Cryptography", 0,
+                                winreg.KEY_READ | getattr(winreg, "KEY_WOW64_64KEY", 0)) as k:
+                return str(winreg.QueryValueEx(k, "MachineGuid")[0]).lower()
+        for p in ("/var/lib/dbus/machine-id", "/etc/machine-id"):
+            try:
+                val = Path(p).read_text().strip()
+                if val:
+                    return val.lower()
+            except OSError:
+                pass
+    except Exception:
+        pass
+    return ""
+
+
+def _cli_salt() -> str:
+    env = (os.environ.get("OMNIROUTE_CLI_SALT") or "").strip()
+    if env:
+        return env
+    try:
+        val = json.loads((Path(HOME) / "cli-token-salt.json").read_text()).get("salt") or ""
+        if re.fullmatch(r"[0-9a-f]{64}", val):
+            return val
+    except Exception:
+        pass
+    return "omniroute-cli-auth-v1"
+
+
+_CLI_TOKEN = {"v": None}
+
+
+def cli_token() -> str:
+    """Bearer the local router accepts for management routes: HMAC-SHA256 of the
+    per-install salt keyed by the raw machine id (mirrors machineToken.ts)."""
+    if NINE_TOKEN:
+        return NINE_TOKEN
+    if _CLI_TOKEN["v"] is not None:
+        return _CLI_TOKEN["v"]
+    _CLI_TOKEN["v"] = ""
+    mid = _machine_id()
+    if mid:
+        try:
+            _CLI_TOKEN["v"] = hmac.new(mid.encode(), _cli_salt().encode(),
+                                       hashlib.sha256).hexdigest()
+        except Exception:
+            pass
+    return _CLI_TOKEN["v"]
+
+
 def api(path: str, method: str = "GET", body: dict | None = None):
     data = None
     headers = {"Accept": "application/json"}
-    if NINE_TOKEN:
-        headers["x-9r-cli-token"] = NINE_TOKEN
+    tok = cli_token()
+    if tok:
+        headers["x-omniroute-cli-token"] = tok
+        headers["x-9r-cli-token"] = tok
     if TOKEN:
         headers["Authorization"] = "Bearer " + TOKEN
         headers["x-api-key"] = TOKEN
@@ -93,15 +194,115 @@ def connections(nid: str) -> list[dict]:
     return [c for c in rows if c.get("provider") == nid]
 
 
-def read_keys(ids: set[str]) -> dict[str, str]:
-    if not os.path.exists(DB):
-        raise SystemExit(f"[x] router db not found: {DB}")
-    tmp = None
+_KEYS_CACHE = {"at": 0.0, "sig": None, "val": {}}
+_ENC_PREFIX = "enc:v1:"
+_ENC_SALT = b"omniroute-field-encryption-v1"
+
+
+def _env_secret() -> str:
+    sec = (os.environ.get("STORAGE_ENCRYPTION_KEY") or "").strip()
+    if sec:
+        return sec
     try:
-        c = sqlite3.connect("file:" + DB.replace("\\", "/") + "?mode=ro", uri=True,
-                            timeout=5)
-        rows = c.execute("select id, data from providerConnections").fetchall()
-        c.close()
+        for line in (Path(HOME) / ".env").read_text().splitlines():
+            line = line.strip()
+            if line.startswith("STORAGE_ENCRYPTION_KEY="):
+                return line.split("=", 1)[1].strip().strip("'\"")
+    except OSError:
+        pass
+    return ""
+
+
+def _decrypt(value: str) -> str:
+    """enc:v1:<iv>:<ct>:<tag> — AES-256-GCM, key = scrypt(secret, static salt)."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    body = value[len(_ENC_PREFIX):].split(":")
+    if len(body) != 3:
+        return ""
+    key = hashlib.scrypt(_env_secret().encode(), salt=_ENC_SALT,
+                          n=16384, r=8, p=1, dklen=32)
+    iv, ct, tag = (bytes.fromhex(x) for x in body)
+    return AESGCM(key).decrypt(iv, ct + tag, None).decode()
+
+
+def _keys_via_db_plain() -> dict[str, str]:
+    # rows whose api_key was written before encryption, or a db we can decrypt
+    val: dict[str, str] = {}
+    if not os.path.exists(DB):
+        return val
+    try:
+        rows = _rows_from_db()
+    except Exception:
+        return val
+    secret = _env_secret()
+    rc: dict[str, str] = {}
+    for cid, raw in rows:
+        if not raw:
+            continue
+        key = raw
+        if raw.startswith("{"):
+            try:
+                key = (json.loads(raw) or {}).get("apiKey") or ""
+            except Exception:
+                continue
+        if key.startswith(_ENC_PREFIX) and secret:
+            m = rc.get(key)
+            if m is None:
+                try:
+                    m = _decrypt(key)
+                except Exception:
+                    m = ""
+                rc[key] = m
+            key = m
+        if key.startswith("thk_"):
+            val[cid] = key
+    return val
+
+
+def _keys_via_cli() -> dict[str, str]:
+    """Plaintext keys from the router DB (decrypted) or the router CLI; the API
+    masks them. Cached until the database changes."""
+    try:
+        sig = os.stat(DB).st_mtime_ns
+    except OSError:
+        sig = None
+    if sig is not None and sig == _KEYS_CACHE["sig"]:
+        return _KEYS_CACHE["val"]
+    val = _keys_via_db_plain()
+    exe = shutil.which("omniroute")
+    if not val and exe:
+        try:
+            r = subprocess.run([exe, "-q", "--output", "json", "auth", "export", "--force"],
+                               capture_output=True, text=True, timeout=60)
+            txt = re.sub(r"\x1b\[[0-9;]*m", "", r.stdout or "")
+            m = re.search(r"^\s*(\[|\{)", txt, re.M)
+            if m:
+                for row in json.loads(txt[m.start():]):
+                    key = row.get("apiKey") or ""
+                    if row.get("id") and key.startswith("thk_"):
+                        val[row["id"]] = key
+        except Exception:
+            pass
+    _KEYS_CACHE.update({"at": time.time(), "sig": sig, "val": val})
+    return val
+
+
+def _rows_from_db() -> list[tuple[str, str]]:
+    def query(conn):
+        for table in ("provider_connections", "providerConnections"):
+            for cols in ("id, api_key", "id, data"):
+                try:
+                    return list(conn.execute(f"select {cols} from {table}"))
+                except sqlite3.Error:
+                    continue
+        raise sqlite3.Error("no provider table")
+
+    try:
+        c = sqlite3.connect(Path(DB).resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+        try:
+            return query(c)
+        finally:
+            c.close()
     except sqlite3.Error:
         tmp = os.path.join(tempfile.gettempdir(), "usage_keys.sqlite")
         for src in (DB, DB + "-wal"):
@@ -110,25 +311,37 @@ def read_keys(ids: set[str]) -> dict[str, str]:
                     shutil.copy2(src, tmp + (".wal" if src.endswith("-wal") else ""))
                 except Exception:
                     pass
-        c = sqlite3.connect(tmp)
-        rows = c.execute("select id, data from providerConnections").fetchall()
-        c.close()
-    got = {}
-    for cid, data in rows:
-        if cid not in ids:
-            continue
         try:
-            key = (json.loads(data) or {}).get("apiKey") or ""
-        except Exception:
+            c = sqlite3.connect(tmp)
+            try:
+                return query(c)
+            finally:
+                c.close()
+        finally:
+            for p in (tmp, tmp + ".wal"):
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
+
+
+def read_keys(ids: set[str]) -> dict[str, str]:
+    got = {cid: k for cid, k in _keys_via_cli().items() if cid in ids}
+    if got:
+        return got
+    if not os.path.exists(DB):
+        raise SystemExit(f"[x] router db not found: {DB}")
+    for cid, raw in _rows_from_db():
+        if cid not in ids or not raw:
             continue
+        key = raw
+        if raw.startswith("{"):
+            try:
+                key = (json.loads(raw) or {}).get("apiKey") or ""
+            except Exception:
+                continue
         if key.startswith("thk_"):
             got[cid] = key
-    if tmp:
-        for p in (tmp, tmp + ".wal"):
-            try:
-                os.remove(p)
-            except Exception:
-                pass
     return got
 
 

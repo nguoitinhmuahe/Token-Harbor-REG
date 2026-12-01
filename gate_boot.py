@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
 import urllib.request
+
+WIN = os.name == "nt"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FRONT = os.environ.get("FRONT_PORT") or "20130"
@@ -23,21 +26,38 @@ def up(url: str, timeout: float = 2.0) -> bool:
         return False
 
 
+def _popen_extra() -> dict:
+    if WIN:
+        return {"creationflags": 0x08000000 | 0x00000200}
+    return {"start_new_session": True}
+
+
 def listening(port: str) -> bool:
-    ps = (f"(Get-NetTCPConnection -State Listen -LocalPort {port} "
-          "-ErrorAction SilentlyContinue | Measure-Object).Count")
-    r = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
-                       capture_output=True, text=True, timeout=30)
-    return (r.stdout or "").strip() not in ("", "0")
+    if WIN:
+        ps = (f"(Get-NetTCPConnection -State Listen -LocalPort {port} "
+              "-ErrorAction SilentlyContinue | Measure-Object).Count")
+        try:
+            r = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                               capture_output=True, text=True, timeout=30)
+            return (r.stdout or "").strip() not in ("", "0")
+        except Exception:
+            return False
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=1.5):
+            return True
+    except Exception:
+        return False
 
 
 def start(args: list[str], extra_env: dict) -> None:
     env = dict(os.environ)
     env.update(extra_env)
-    subprocess.Popen([PY, "-u"] + args, cwd=HERE, env=env,
-                     creationflags=0x00000008 | 0x00000200,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     stdin=subprocess.DEVNULL)
+    try:
+        subprocess.Popen([PY, "-u"] + args, cwd=HERE, env=env,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         stdin=subprocess.DEVNULL, **_popen_extra())
+    except Exception as e:
+        print(f"[boot] start {args[0]} FAILED: {e!r}")
 
 
 def main() -> int:

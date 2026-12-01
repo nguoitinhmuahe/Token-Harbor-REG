@@ -1,6 +1,7 @@
 
 from __future__ import annotations
 
+import glob
 import json
 import os
 import re
@@ -34,12 +35,39 @@ ACCOUNTS_DB = os.path.join(HERE, "accounts.db")
 STOP_FILE = os.path.join(HERE, ".reg_stop")
 INDEX = os.path.join(HERE, "webui.html")
 LOG_DIR = os.path.join(HERE, "logs")
+ENGINE_PREFIX = re.compile(r"^\d{2}:\d{2}:\d{2}\.\d+\s+\w+\s+\[engine\]\s?")
+
+
+def _newest_engine_log() -> str:
+    """Newest engine log that is a real run, not the browser-prewarm stub.
+
+    `prewarm_browser` imports main, which opens an engine log of its own; the
+    stub only ever holds the [FOX] line and would otherwise hijack the mirror.
+    """
+    try:
+        files = sorted(glob.glob(os.path.join(LOG_DIR, "engine_*.log")),
+                       key=os.path.getmtime, reverse=True)[:20]
+    except (OSError, ValueError):
+        return ""
+    for path in files:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                head = f.readline()
+        except OSError:
+            continue
+        if "engine start" in head:
+            return path
+    return ""
 
 
 def router_call(path: str, method: str = "GET", body: dict | None = None,
               timeout: float = 20.0):
     data = json.dumps(body).encode() if body is not None else None
     headers = {"Accept": "application/json"}
+    tok = uw.cli_token()
+    if tok:
+        headers["x-omniroute-cli-token"] = tok
+        headers["x-9r-cli-token"] = tok
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(uw.BASE + path, data=data, method=method,
@@ -123,12 +151,28 @@ def accounts_rows(limit: int = 500) -> list[dict]:
         cur = c.execute(
             "select email, api_key, status, created_at from accounts "
             "order by created_at desc limit ?", (limit,))
-        rows = [{"email": r[0], "key": r[1] or "", "status": r[2] or "",
+        rows = [{"email": r[0], "status": r[2] or "",
                  "at": r[3] or ""} for r in cur.fetchall()]
         c.close()
         return rows
     except Exception:
         return []
+
+
+def _other_reg_running() -> bool:
+    """True when a main.py the panel did not start is still alive.
+
+    shortcut: POSIX only (pgrep); on Windows this always returns False, so a
+    CLI batch there can be double-started from the panel.
+    """
+    if os.name == "nt":
+        return False
+    try:
+        out = subprocess.run(["pgrep", "-fl", "main.py"], capture_output=True,
+                             text=True, timeout=5).stdout
+    except Exception:
+        return False
+    return any("main.py" in ln for ln in out.splitlines())
 
 
 class Runner:
@@ -147,6 +191,10 @@ class Runner:
         self.rate = ""
         self.logfile = ""
         self.done_at = 0.0
+        # mirror of a batch someone started outside the panel (python main.py)
+        self.ext: dict = {"path": "", "pos": 0, "seq": 0,
+                          "lines": deque(maxlen=2000)}
+        self.own_log: tuple = ("", 0.0)
 
     def running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -155,6 +203,8 @@ class Runner:
         with self.lock:
             if self.running():
                 return False, "already running"
+            if _other_reg_running():
+                return False, "một batch main.py khác đang chạy (CLI) — dừng nó trước"
             try:
                 os.remove(STOP_FILE)
             except Exception:
@@ -175,7 +225,18 @@ class Runner:
             })
             if cfg.get("nine_provider"):
                 env["REG_NINE_PROVIDER"] = str(cfg["nine_provider"])
-            env["MAIL_PROVIDER"] = str(cfg.get("mail") or "custom")
+            # ckey.vn rotating proxy: blank fields fall back to .ckey_proxy.json
+            for key, env_name in (("proxy_key", "REG_PROXY_KEY"),
+                                  ("proxy_carrier", "REG_PROXY_CARRIER"),
+                                  ("proxy_province", "REG_PROXY_PROVINCE"),
+                                  ("proxy_whitelist", "REG_PROXY_WHITELIST")):
+                if str(cfg.get(key) or "").strip():
+                    env[env_name] = str(cfg[key]).strip()
+            env["MAIL_PROVIDER"] = str(cfg.get("mail") or "random")
+            if cfg.get("mail_domain"):
+                env["MAIL_DOMAIN"] = str(cfg["mail_domain"]).strip()
+            if cfg.get("mail_api"):
+                env["MAIL_API"] = str(cfg["mail_api"]).strip()
             os.makedirs(LOG_DIR, exist_ok=True)
             stamp = time.strftime("%Y%m%d_%H%M%S")
             self.logfile = os.path.join(LOG_DIR, f"reg_{stamp}.log")
@@ -234,22 +295,21 @@ class Runner:
                 rc = None
             self._ingest(f"[WEB] process exited (exit {rc})")
             self.done_at = time.time()
+            # Remember which engine log this run wrote, so the mirror below does
+            # not replay our own output once the process is gone.
+            path = _newest_engine_log()
+            if path:
+                try:
+                    self.own_log = (path, os.path.getmtime(path))
+                except OSError:
+                    pass
             try:
                 if self._logf:
                     self._logf.close()
             except Exception:
                 pass
 
-    def _ingest(self, line: str):
-        self.seq += 1
-        self.lines.append((self.seq, line))
-        f = getattr(self, "_logf", None)
-        if f:
-            try:
-                f.write(line + "\n")
-                f.flush()
-            except Exception:
-                pass
+    def _track(self, line: str):
         m = re.match(r"\[STAT\] (\S+) .*-> (\S+)\s*$", line)
         if m:
             self.stats[m.group(1)] = m.group(2)
@@ -265,6 +325,45 @@ class Runner:
         m = re.search(r"thời gian (\d+):(\d+) \| ([\d.]+) acc/h", line)
         if m:
             self.rate = f"{m.group(3)} acc/h"
+
+    def _ingest(self, line: str):
+        self.seq += 1
+        self.lines.append((self.seq, line))
+        f = getattr(self, "_logf", None)
+        if f:
+            try:
+                f.write(line + "\n")
+                f.flush()
+            except Exception:
+                pass
+        self._track(line)
+
+    def _mirror(self) -> None:
+        """Follow the engine log of a run the panel did not start (CLI)."""
+        path = _newest_engine_log()
+        if not path or path == self.own_log[0]:
+            return
+        if path != self.ext["path"]:
+            self.ext.update(path=path, pos=0)
+            self.ext["seq"] = max(self.ext["seq"], self.seq)
+            self.ext["lines"].clear()
+        try:
+            if os.path.getsize(path) < self.ext["pos"]:
+                self.ext["pos"] = 0
+                self.ext["lines"].clear()
+            with open(path, encoding="utf-8", errors="replace") as f:
+                f.seek(self.ext["pos"])
+                data = f.read()
+                self.ext["pos"] = f.tell()
+        except OSError:
+            return
+        for raw in data.splitlines():
+            line = ENGINE_PREFIX.sub("", raw).strip()
+            if not line:
+                continue
+            self.ext["seq"] += 1
+            self.ext["lines"].append((self.ext["seq"], line))
+            self._track(line)
 
     def stop(self) -> tuple[bool, str]:
         if not self.running():
@@ -291,6 +390,7 @@ class Runner:
         el = (time.time() - self.started) if self.started else 0
         left = self.remaining
         done = max(0, self.total - left) if (self.total and left is not None) else 0
+        ext = self.ext if (not run and self.ext.get("path")) else {}
         return {
             "running": run, "ok": self.ok,
             "fail": len(self.stats) - self.ok,
@@ -298,11 +398,20 @@ class Runner:
             "total": self.total, "done_n": done,
             "remaining": left,
             "elapsed": int(el), "rate": self.rate,
-            "cfg": self.cfg, "logfile": self.logfile,
+            "cfg": {k: v for k, v in self.cfg.items()
+                    if k not in ("proxy_key", "mail_api")},
+            "logfile": (self.ext["path"] if ext else self.logfile),
+            "external": bool(ext),
             "done": (not run and self.started > 0),
         }
 
     def tail(self, since: int, limit: int = 400) -> dict:
+        if not self.running():
+            self._mirror()
+            if self.ext["path"]:
+                out = [ln for (s, ln) in list(self.ext["lines"]) if s > since][-limit:]
+                return {"seq": self.ext["seq"], "lines": out,
+                        "external": True, "logfile": self.ext["path"]}
         out = [ln for (s, ln) in list(self.lines) if s > since][-limit:]
         return {"seq": self.seq, "lines": out}
 
@@ -438,12 +547,22 @@ class Usage:
 USAGE = Usage()
 
 
-import nine_pool as npool
+try:
+    import nine_pool as npool
+except ImportError:
+    class _NpoolStub:
+        MODEL = ""
+
+        def __getattr__(self, name):
+            return lambda *a, **k: {}
+    npool = _NpoolStub()
 
 GATE_PORT = _int(os.environ.get("GATE_PORT"), 20130)
 GATE_URL = f"http://127.0.0.1:{GATE_PORT}"
 GATE_SCRIPT = os.path.join(HERE, "nine_gate.py")
-VPN_SCRIPT = os.path.join(HERE, "nine_vpn.py")
+VPN_SCRIPT = os.path.join(
+    HERE, "nine_vpn.py" if os.path.exists(os.path.join(HERE, "nine_vpn.py"))
+    else "rotator.py")
 QUOTA_JSON = os.path.join(HERE, ".pool_quota.json")
 VPN_TRIG = os.path.join(HERE, ".vpn_rotate_req")
 VPN_STATE = os.path.join(HERE, ".vpn_state.json")
@@ -602,7 +721,7 @@ class Gate:
             try:
                 f = _open_log("vpn_rotate.log")
                 self.rot = subprocess.Popen(
-                    [sys.executable, "-u", "nine_vpn.py"], cwd=HERE, env=env,
+                    [sys.executable, "-u", VPN_SCRIPT], cwd=HERE, env=env,
                     stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                     creationflags=0x00000200 if os.name == "nt" else 0)
             except Exception as e:
@@ -672,6 +791,19 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             pass
 
+    def _allowed(self) -> bool:
+        # Loopback bind only, but any page the operator visits can still reach
+        # it. Require the right Host (blocks DNS rebinding) and, when a browser
+        # sends one, the matching Origin (blocks cross-site CSRF).
+        host = (self.headers.get("Host") or "").lower()
+        if host not in (f"127.0.0.1:{PORT}", f"localhost:{PORT}"):
+            return False
+        origin = (self.headers.get("Origin") or "").lower()
+        if origin and origin not in (f"http://127.0.0.1:{PORT}",
+                                     f"http://localhost:{PORT}"):
+            return False
+        return True
+
     def _body(self) -> dict:
         try:
             n = int(self.headers.get("Content-Length") or 0)
@@ -682,6 +814,8 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self):
+        if not self._allowed():
+            return self._json({"error": "forbidden"}, 403)
         u = urlparse(self.path)
         p, q = u.path, parse_qs(u.query)
         try:
@@ -727,13 +861,16 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     return self._json({"error": f"gateway {type(e).__name__}",
                                        "rows": [], "count": 0, "tok_s": 0})
-            if p == "/api/accounts":
-                return self._json({"rows": accounts_rows()})
             return self._json({"error": "not found"}, 404)
         except Exception as e:
             return self._json({"error": f"{type(e).__name__}: {e}"}, 500)
 
     def do_POST(self):
+        if not self._allowed():
+            return self._json({"error": "forbidden"}, 403)
+        ct = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ct and ct != "application/json":
+            return self._json({"error": "unsupported media type"}, 415)
         u = urlparse(self.path)
         p = u.path
         b = self._body()
@@ -777,7 +914,7 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/reg":
                 if _int(b.get("count"), 0) < 1:
                     return self._json({"ok": False, "msg": "accounts must be >= 1"})
-                if str(b.get("net") or "express") not in ("express", "direct", "nest", "v6"):
+                if str(b.get("net") or "express") not in ("express", "direct", "nest", "v6", "ckey"):
                     return self._json({"ok": False, "msg": "invalid network"})
                 ok, msg = RUNNER.start(b)
                 return self._json({"ok": ok, "msg": msg})
@@ -1104,7 +1241,7 @@ def vpn_poller(srv, every: float = 15.0):
 
 
 def prewarm_browser() -> None:
-    code = ("import sys; sys.path.insert(0, r'%s'); import main; "
+    code = ("import sys; sys.path.insert(0, %r); import main; "
             "main.ensure_foxserve(True, 180)" % HERE)
     try:
         subprocess.run([sys.executable, "-u", "-c", code], cwd=HERE,

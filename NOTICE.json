@@ -2,6 +2,15 @@
   "discord": "https://discord.gg/UcErjAJMVn",
   "welcome": "Thanks for running Token Harbor. If you would like to chat, share setups or get help, our Discord is open and everyone is welcome.",
   "changes": {
+    "1.9.0": [
+      "Chạy được trên macOS (Apple Silicon và Intel) mà Windows không đổi hành vi.",
+      "Đường dẫn cấu hình theo từng hệ: %APPDATA%\\9router trên Windows, ~/.config/9router hoặc ~/Library/Application Support/9router trên macOS, XDG trên Linux. ROUTER_HOME vẫn ghi đè.",
+      "VPN trên macOS tự dò: expressvpnctl trong PATH, rồi nordvpn CLI, rồi profile VPN hệ thống qua scutil, hết thì dùng mạng hiện tại. Không có CLI VPN thì REG_NET=express tự lùi về direct thay vì crash.",
+      "Thêm start.sh và install.sh; các file .bat/.vbs/.ps1 chỉ còn dùng trên Windows.",
+      "Tiến trình con dùng start_new_session trên macOS, tắt bằng SIGTERM/SIGKILL, dò cổng bằng lsof thay cho PowerShell.",
+      "Sửa lỗi sẵn có: UnboundLocalError NET_MODE trong register_one, thiếu nine_pool.py/nine_vpn.py khiến panel không import được, và nine_gate bỏ mất các hàm có gạch dưới.",
+      "Camoufox và Playwright đã xác nhận chạy trên Apple Silicon, không cần Rosetta."
+    ],
     "1.7.9": [
       "A request now waits up to 180 seconds for a key instead of 90. When many keys are inside their rate-limit window at once, 90 seconds was not always enough to reach one that is free, and the request gave up with an empty reply - which ends the agent's turn. Waiting longer to get a real answer is better than a fast empty one.",
       "This is the remaining known cause of an empty reply: a long burst of rate limits. It is a trade-off, not a bug - the request holds on instead of failing."

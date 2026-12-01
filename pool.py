@@ -10,6 +10,11 @@ os.environ.setdefault("GATE_POOL_UP", "https://tokenharbor.ai")
 import nine_gate as g
 
 p = g.POOL
+if p is None:
+    # KEYPOOL_ON was evaluated before this file set GATE_KEYPOOL (the gate was
+    # already imported). Running pool.py as a script keeps the pool enabled.
+    print("[x] key pool disabled (GATE_KEYPOOL) - run pool.py as a script")
+    raise SystemExit(0)
 now = time.time()
 used = sorted(p.used.values())
 hits = sorted(p.hits.values())

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSessionProfile, isAdmin } from "@/lib/auth";
+import { hostAllowed } from "@/lib/egress";
 import { getSettings, saveSettings } from "@/lib/settings";
 import type { ModelEntry, Settings } from "@/lib/types";
 
@@ -153,6 +154,9 @@ export async function PATCH(req: Request): Promise<NextResponse> {
   if (body.admin_webhook_url !== undefined) {
     const webhook = asUrlOrEmpty(body.admin_webhook_url);
     if (webhook === null) return deny(400, "admin_webhook_url must be an http(s) URL or empty");
+    if (webhook !== "" && !hostAllowed(new URL(webhook).hostname)) {
+      return deny(400, "admin_webhook_url host is not allowed");
+    }
     patch.admin_webhook_url = webhook;
   }
 

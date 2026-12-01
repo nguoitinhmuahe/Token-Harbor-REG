@@ -8,7 +8,7 @@ export function Card({
   return (
     <div
       className={cn(
-        "rounded-xl border border-line bg-panel p-4 md:p-5",
+        "frost-card rounded-xl border border-line bg-panel p-4 md:p-5",
         className,
       )}
       {...rest}

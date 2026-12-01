@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createSupabaseServer } from "@/lib/supabase/ssr";
+import { getSessionProfile } from "@/lib/auth";
 import { createServiceClient } from "@/lib/supabase/server";
 import { cors } from "@/lib/http";
 import type { ApiKey } from "@/lib/types";
@@ -46,11 +46,9 @@ export async function PATCH(
   req: Request,
   ctx: RouteContext,
 ): Promise<NextResponse> {
-  const supabase = await createSupabaseServer();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return fail("Unauthorized.", 401);
+  const session = await getSessionProfile();
+  if (!session) return fail("Sign in required", 401);
+  if (session.profile.is_banned) return fail("Account is banned", 403);
 
   const { id } = await ctx.params;
   if (!UUID_RE.test(id)) return fail("Invalid key id.", 400);
@@ -118,7 +116,7 @@ export async function PATCH(
     .from("api_keys")
     .update(patch)
     .eq("id", id)
-    .eq("user_id", user.id)
+    .eq("user_id", session.userId)
     .select(ROW_COLUMNS)
     .maybeSingle<KeyRow>();
 
@@ -132,11 +130,9 @@ export async function DELETE(
   _req: Request,
   ctx: RouteContext,
 ): Promise<NextResponse> {
-  const supabase = await createSupabaseServer();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return fail("Unauthorized.", 401);
+  const session = await getSessionProfile();
+  if (!session) return fail("Sign in required", 401);
+  if (session.profile.is_banned) return fail("Account is banned", 403);
 
   const { id } = await ctx.params;
   if (!UUID_RE.test(id)) return fail("Invalid key id.", 400);
@@ -145,7 +141,7 @@ export async function DELETE(
     .from("api_keys")
     .delete()
     .eq("id", id)
-    .eq("user_id", user.id)
+    .eq("user_id", session.userId)
     .select("id")
     .maybeSingle<{ id: string }>();
 

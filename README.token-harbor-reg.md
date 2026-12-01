@@ -78,7 +78,12 @@ Non-interactive via environment variables:
 | `REG_COUNT`      | how many accounts to register            | `30`    |
 | `REG_CONCURRENT` | parallel tasks                           | `5`     |
 | `REG_PER_IP`     | accounts per VPN region before switching | `4`     |
-| `REG_NET`        | `direct` (current VPN) or `express`      | `direct`|
+| `REG_NET`        | `direct` (current VPN), `express`, `v6`, `ckey` (rotating ckey.vn proxy) or `nest` | `direct`|
+| `REG_PROXY_KEYS` | ckey.vn keyproxy keys, comma or space separated (falls back to `key`/`keys` in `.ckey_proxy.json`) | unset |
+| `REG_PROXY_KEY`  | ckey.vn keyproxy key (else `.ckey_proxy.json`) | unset |
+| `REG_PROXY_CARRIER` | ckey.vn carrier: `random`, `viettel`, `vinaphone`, `fpt` | `random` |
+| `REG_PROXY_PROVINCE` | ckey.vn province id `1`-`31`, `0` = random | `0` |
+| `REG_PROXY_WHITELIST` | bind the ckey.vn proxy to this IP | unset |
 | `REG_HEADLESS`   | `1` = headless, `0` = show window        | `1`     |
 | `REG_WEB`        | `1` = verify / create key / chat over HTTP instead of the UI | `0` |
 | `REG_ROUTER`     | `1` = auto-add each live key to the router | `1`   |
@@ -105,6 +110,41 @@ REG_COUNT=10 REG_CONCURRENT=5 REG_PER_IP=5 REG_HEADLESS=1 python main.py
 
 Set `VPN_REGIONS` in `main.py` to the regions available on your ExpressVPN plan.
 
+## Rotating proxy (ckey.vn)
+
+`REG_NET=ckey` runs the browser through a rotating Vietnamese proxy from
+[ckey.vn](https://ckey.vn) instead of the VPN. One `getproxyxoay` call returns a
+live session (`ip:port:user:pass`) with its carrier and province; the engine
+gives that session to `REG_PER_IP` accounts and then asks for a new one. The
+browser's locale and timezone are set from the exit IP (ipwho.is), so a
+Vietnamese proxy loads the site as `vi-VN` / `Asia/Ho_Chi_Minh`.
+
+ckey.vn hands out at most one new session per minute per key ("Con 51s moi co
+the doi proxy"), so the client keeps the current session through that cooldown
+and stores it in `.ckey_session.json` — a fresh `main.py` process (the dashboard
+starts one per run) reuses the same exit IP instead of burning the rotation
+quota. Give it several keys (`REG_PROXY_KEYS`, or `"keys": [...]` in
+`.ckey_proxy.json`) and it rotates through them: a key that just served a
+session or answered with a cooldown is skipped until its minute is up, so a
+batch keeps getting fresh exit IPs instead of waiting.
+
+On any failed account the batch **drops the current session, picks a new exit
+IP and retries the account first** — that is what recovers from
+`cf_blocked` / `network_blocked` without touching the VPN. When no key is free
+the account waits rather than falling back to a direct connection from your own
+IP.
+
+The keyproxy keys come from `REG_PROXY_KEYS` / `REG_PROXY_KEY` or the
+git-ignored `.ckey_proxy.json`:
+
+```json
+{"keys": ["<keyproxy>", "<keyproxy>"], "carrier": "random", "province": "0"}
+```
+
+```bash
+python ckeyproxy.py --check     # prints the session + the locale it would use
+```
+
 ## Web dashboard
 
 Start it with the launcher (finds `webui.py`, opens the browser, restarts on
@@ -125,7 +165,9 @@ Tabs: **Overview**, **Register** (runs the CLI flow with a live log), **Keys**
 current filter), **Usage** (per-key quota scan),
 **Providers** (the router's account list — enable/disable/delete/add),
 **Gateway / IP** (throttle + IP rotation). The Register tab has a **mail**
-dropdown that picks the disposable-mail backend for the run.
+dropdown that picks the disposable-mail backend for the run, a **network**
+dropdown (`express` / `direct` / `v6` / `ckey` / `nest`) and, for `ckey`, the
+keyproxy key, carrier and province fields.
 
 On first load after an update the dashboard shows a **"What's new"** notice:
 the changes for the version you are running plus an invite to the community
@@ -237,6 +279,7 @@ and never bypasses `python`/`camoufox`.
 | `mailtm.py`     | mail.tm client                                            |
 | `tempmail.py`   | disposable-mail backends (mail.tm / duckmail / guerrilla / temp-mail.io / inboxes) |
 | `vpn.py`        | ExpressVPN CLI wrapper                                    |
+| `ckeyproxy.py`  | ckey.vn rotating-proxy client (network mode `ckey`)       |
 | `webui.py`      | dashboard server (stdlib HTTP) + backend jobs             |
 | `webui.html`    | dashboard UI (single file, no build step)                 |
 | `gate.py`       | throttle/retry gateway in front of the router             |

@@ -342,13 +342,26 @@ tr.new td{animation:rowin .9s ease-out}
             <select id="c-net">
               <option value="express" selected>express (rotate host)</option>
               <option value="direct">direct (existing VPN)</option>
+              <option value="v6">v6 (local IPv6 rotate)</option>
+              <option value="ckey">proxy xoay (ckey.vn)</option>
               <option value="nest">nest (proxy)</option>
             </select>
           </label>
+          <label>ckey keyproxy<input id="c-pkey" placeholder=".ckey_proxy.json" size="18"></label>
+          <label>carrier
+            <select id="c-pcar">
+              <option value="" selected>config</option>
+              <option value="random">random</option>
+              <option value="viettel">viettel</option>
+              <option value="vinaphone">vinaphone</option>
+              <option value="fpt">fpt</option>
+            </select>
+          </label>
+          <label>province<input id="c-pprov" placeholder="0 = random" size="6"></label>
           <label>mail
             <select id="c-mail">
-              <option value="custom" selected>custom domain (axiph)</option>
-              <option value="random">random (any temp-mail)</option>
+              <option value="random" selected>random (any temp-mail)</option>
+              <option value="custom">custom domain</option>
               <option value="mailtm">mail.tm</option>
               <option value="duckmail">duckmail.sbs</option>
               <option value="guerrilla">guerrilla mail</option>
@@ -356,6 +369,8 @@ tr.new td{animation:rowin .9s ease-out}
               <option value="inboxes">inboxes.com</option>
             </select>
           </label>
+          <label>mail domain<input id="c-maildom" placeholder="axiph.com" size="14"></label>
+          <label>mail inbox API<input id="c-mailapi" placeholder="http://…/inbox" size="22"></label>
           <label class="chk"><input id="c-web" type="checkbox" checked> web HTTP</label>
           <label class="chk"><input id="c-prov" type="checkbox" checked> add to router</label>
           <label class="chk"><input id="c-head" type="checkbox" checked> headless</label>
@@ -391,6 +406,8 @@ tr.new td{animation:rowin .9s ease-out}
         <div class="flex" style="margin-bottom:10px">
           <input id="k-q" placeholder="search key / key tail" style="flex:1;min-width:200px">
           <button class="btn" id="k-refresh">Reload</button>
+          <button class="btn" id="k-copyall">Copy all</button>
+          <button class="btn" id="k-print">Print all</button>
           <button class="btn acc" id="k-missing">Add missing keys</button>
         </div>
         <div class="hint" style="margin-bottom:10px">probes <span class="mono">free-tier</span> per key before adding — drops dead (401/403) and exhausted keys</div>
@@ -620,7 +637,7 @@ async function tick(){
   $('#r-cfg').textContent = s.cfg&&s.cfg.count
     ? `config: ${s.cfg.count} accounts · ${s.cfg.concurrent} concurrent · ${s.cfg.per_ip}/IP · ${s.cfg.net}`+(s.cfg.web?' · web':'')+(s.cfg.prov?' · +router':'')+(s.cfg.headless?' · headless':'')
     : (s.done?'previous run finished':'');
-  $('#r-logfile').textContent=s.logfile?s.logfile.split('\\').pop():'';
+  $('#r-logfile').textContent=(s.external?'watching CLI run · ':'')+(s.logfile?s.logfile.split(/[\\/]/).pop():'');
   $('#btn-start').disabled=!!s.running||stopSent;
   $('#btn-stop').disabled=!s.running||stopSent;
   $('#btn-stop').innerHTML=stopSent?'<span class="spin"></span> stopping':'Stop';
@@ -739,7 +756,8 @@ async function pullLog(){
 $('#btn-start').onclick=async()=>{
   const cfg={count:+$('#c-count').value,concurrent:+$('#c-conc').value,per_ip:+$('#c-perip').value,
     net:$('#c-net').value,web:$('#c-web').checked,prov:$('#c-prov').checked,headless:$('#c-head').checked,
-    mail:$('#c-mail').value};
+    mail:$('#c-mail').value,mail_domain:$('#c-maildom').value.trim(),mail_api:$('#c-mailapi').value.trim(),
+    proxy_key:$('#c-pkey').value.trim(),proxy_carrier:$('#c-pcar').value,proxy_province:$('#c-pprov').value.trim()};
   if(!(cfg.count>=1)) return toast('accounts must be >= 1',true);
   const done=busy($('#btn-start'),'starting');
   try{
@@ -769,8 +787,7 @@ async function loadKeys(){
   $('#nb-keys').textContent=`${d.in_router??0}/${d.tokens??0}`; renderKeys();
 }
 function renderKeys(){
-  const q=$('#k-q').value.trim().toLowerCase();
-  const rows=keyRows.filter(r=>!q||r.key.toLowerCase().includes(q));
+  const rows=filteredKeys();
   $('#k-body').innerHTML=rows.map(r=>`<tr>
     <td class="mono">${enc(r.key.slice(0,26))}…${enc(r.key.slice(-6))}</td>
     <td class="mono">${enc(r.tail)}</td>
@@ -778,6 +795,47 @@ function renderKeys(){
     <td><button class="btn sm" data-copy="${enc(r.key)}">copy</button></td></tr>`).join('')
     || '<tr><td colspan="4" class="hint">no keys</td></tr>';
 }
+function filteredKeys(){
+  const q=$('#k-q').value.trim().toLowerCase();
+  return keyRows.filter(r=>!q||r.key.toLowerCase().includes(q)||(r.tail||'').toLowerCase().includes(q));
+}
+function copyText(text){
+  if(navigator.clipboard&&window.isSecureContext) return navigator.clipboard.writeText(text);
+  return new Promise((res,rej)=>{
+    const ta=document.createElement('textarea');
+    ta.value=text; ta.style.position='fixed'; ta.style.opacity='0';
+    document.body.appendChild(ta); ta.select();
+    const ok=document.execCommand('copy'); document.body.removeChild(ta);
+    ok?res():rej(new Error('execCommand copy failed'));
+  });
+}
+$('#k-copyall').onclick=()=>{
+  const keys=filteredKeys().map(r=>r.key);
+  if(!keys.length) return toast('no keys to copy',true);
+  copyText(keys.join('\n')).then(()=>toast(`copied ${keys.length} keys`),
+    e=>toast('copy failed: '+e.message,true));
+};
+$('#k-print').onclick=()=>{
+  const keys=filteredKeys().map(r=>r.key);
+  if(!keys.length) return toast('no keys to print',true);
+  const html=`<!doctype html><meta charset="utf-8"><title>keys</title>
+<style>body{font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;margin:24px}
+h1{font:600 14px/1.3 system-ui,sans-serif;margin:0 0 12px}
+pre{white-space:pre-wrap;word-break:break-all}</style>
+<h1>${keys.length} keys · ${new Date().toLocaleString()}</h1><pre>${enc(keys.join('\n'))}</pre>`;
+  const w=window.open('','_blank');
+  if(w){
+    w.document.write(html); w.document.close(); w.focus();
+    setTimeout(()=>w.print(),150);
+    return;
+  }
+  const f=document.createElement('iframe');
+  f.style.cssText='position:fixed;width:0;height:0;border:0';
+  document.body.appendChild(f);
+  f.contentDocument.write(html); f.contentDocument.close();
+  f.contentWindow.focus(); f.contentWindow.print();
+  setTimeout(()=>f.remove(),60000);
+};
 $('#k-q').oninput=renderKeys; $('#k-refresh').onclick=loadKeys;
 $('#k-missing').onclick=async()=>{
   const done=busy($('#k-missing'),'checking missing keys'); if(!done) return;

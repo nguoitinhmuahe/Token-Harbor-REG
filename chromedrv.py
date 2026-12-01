@@ -7,7 +7,7 @@ from camoufox.async_api import AsyncNewContext
 
 from fastfox import fast_browser, read_server_meta
 
-_SH = {"lock": None, "pw": None, "browser": None, "ws": None}
+_SH = {"lock": None, "pw": None, "browser": None, "ws": None, "gen": 0}
 
 
 def _lock() -> asyncio.Lock:
@@ -29,6 +29,9 @@ async def _drop_shared() -> None:
             await pw.stop()
         except Exception:
             pass
+    # Let the transport drain its pending close so playwright does not leave
+    # an unretrieved TargetClosedError behind when the server was killed.
+    await asyncio.sleep(0)
 
 
 async def _shared_browser(ws: str):
@@ -58,6 +61,19 @@ async def _shared_browser(ws: str):
         return br
 
 
+def shared_gen() -> int:
+    """Generation of the cached shared connection; it changes whenever the
+    connection is dropped, so callers can tell whether someone already
+    replaced it before they trigger a restart of their own."""
+    return _SH["gen"]
+
+
+async def drop_shared() -> None:
+    """Discard the cached connection without touching the server process."""
+    _SH["gen"] += 1
+    await _drop_shared()
+
+
 async def release_shared() -> None:
     pw = _SH.get("pw")
     _SH.update({"pw": None, "browser": None, "ws": None})
@@ -66,6 +82,7 @@ async def release_shared() -> None:
             await asyncio.wait_for(pw.stop(), timeout=8)
         except Exception:
             pass
+    await asyncio.sleep(0)
 
 
 class FoxBrowser:
@@ -110,13 +127,18 @@ class FoxBrowser:
 
 
 async def open_chrome(headless: bool = False, proxy: dict | None = None,
-                      locale: str | None = None,
-                      timezone_id: str | None = None) -> FoxBrowser:
-    meta = read_server_meta()
-    if meta and meta["headless"] == headless:
-        browser = await _shared_browser(meta["ws"])
-        if browser is not None:
-            return FoxBrowser(browser=browser, shared=True)
+                      locale: str | None = None, timezone_id: str | None = None,
+                      use_shared: bool = True,
+                      require_shared: bool = False) -> FoxBrowser:
+    if use_shared:
+        meta = read_server_meta()
+        if meta and meta["headless"] == headless:
+            browser = await _shared_browser(meta["ws"])
+            if browser is not None:
+                return FoxBrowser(browser=browser, shared=True)
+        if require_shared:
+            raise RuntimeError(
+                f"shared server khong san sang ({meta['ws'] if meta else 'no meta'})")
 
     cm = fast_browser(headless=headless)
     browser = await cm.__aenter__()

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Boxes } from "lucide-react";
+import Image from "next/image";
 import { createBrowserClient } from "@/lib/supabase/client";
 
 /**
@@ -34,13 +34,11 @@ export function SiteNav() {
   }, []);
 
   return (
-    <header className="sticky top-0 z-40 border-b border-line/70 bg-ink/85 backdrop-blur">
+    <header className="site-header sticky top-0 z-40 border-b border-line/70 bg-ink/85 backdrop-blur-xl">
       <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4">
         <Link href="/" className="flex items-center gap-2 font-semibold">
-          <span className="grid size-7 place-items-center rounded-md bg-mint/15 text-mint">
-            <Boxes size={15} />
-          </span>
-          VxezeRouter
+          <Image className="brand-logo" src="/brand/logo.jpg" alt="" width={34} height={34} />
+          <span className="brand-name">VxezeRouter</span>
         </Link>
         <nav className="flex items-center gap-1 text-[12.5px] text-muted">
           <Link href="/status" className="rounded-md px-2.5 py-1.5 hover:bg-panel-2 hover:text-fg">

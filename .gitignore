@@ -52,3 +52,7 @@ next-env.d.ts
 *.tsbuildinfo
 .env*
 supabase/.temp/
+
+# ckey.vn proxy key (local secret)
+.ckey_proxy.json
+.ckey_session.json

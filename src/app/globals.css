@@ -1,17 +1,76 @@
 @import "tailwindcss";
 
+/* The artwork is the motion centerpiece; controls and data stay still. */
+.frost-hero { background: radial-gradient(ellipse at 80% 25%, #234d774d, transparent 60%), linear-gradient(160deg, #10233c, var(--color-ink) 75%); }
+.hero-layout { display: grid; grid-template-columns: 1fr 1.05fr; gap: 44px 32px; align-items: center; }
+.hero-copy { position: relative; z-index: 2; animation: frost-enter .8s ease-out both; }
+.hero-title { font-size: clamp(2.8rem, 5.4vw, 4.5rem); font-weight: 650; line-height: 1.06; letter-spacing: -.065em; text-wrap: balance; }
+.hero-request { grid-column: 1 / -1; max-width: 100%; }
+.hero-request > div { box-shadow: 0 16px 60px #0003; }
+.frost-scene { position: relative; isolation: isolate; min-width: 0; padding: 30px 0 40px; animation: frost-enter 1s .15s ease-out both; }
+.frost-art { position: relative; overflow: hidden; border: 1px solid #d4eeff70; border-radius: 28px 28px 80px 28px; transform: rotate(-3deg); box-shadow: 0 30px 90px #0006, 0 0 65px #74cdff20; animation: frost-float 8s ease-in-out infinite; }
+.frost-art > img { width: 100%; height: auto; display: block; }
+.frost-art-shine { position: absolute; inset: -50%; background: linear-gradient(110deg, transparent 42%, #ffffff50 50%, transparent 58%); transform: translateX(-70%); animation: frost-shine 10s ease-in-out infinite; }
+.frost-orbit { position: absolute; z-index: -1; inset: 4% -3%; border: 1px solid #8bdeff35; border-radius: 50%; transform: rotate(-25deg); }
+.frost-orbit-two { inset: -8% 9%; transform: rotate(30deg); border-style: dashed; border-color: #b9b7ff35; }
+.frost-orbit::after { content: ""; position: absolute; width: 7px; height: 7px; border-radius: 50%; background: var(--color-mint); box-shadow: 0 0 15px var(--color-mint); offset-path: ellipse(50% 50% at 50% 50%); animation: frost-route 12s linear infinite; }
+.frost-orbit-two::after { animation-direction: reverse; animation-duration: 18s; background: var(--color-violet); }
+@keyframes frost-route { to { offset-distance: 100%; } }
+.frost-crystal { position: absolute; right: -10px; bottom: 10px; border: 4px solid #d9f1ff; border-radius: 24px; overflow: hidden; box-shadow: 0 8px 40px #0005; transform: rotate(12deg); animation: frost-float 6s -2s ease-in-out infinite; }
+.frost-crystal img { display: block; }
+.frost-caption { position: relative; display: flex; align-items: center; gap: 8px; margin-top: 22px; color: var(--color-muted); font-size: 12px; }
+.frost-caption svg { color: var(--color-mint); }
+.frost-pause { position: absolute; top: 42px; right: 12px; z-index: 3; display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid #d4eeff60; border-radius: 50%; background: #081321d9; color: white; cursor: pointer; }
+.frost-snow { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.frost-snow span { position: absolute; top: -12px; left: var(--x); width: var(--size); height: var(--size); border-radius: 50%; background: #e4f7ff; box-shadow: 0 0 8px #8bdeff; animation: frost-snow var(--duration) var(--delay) linear infinite; }
+.motion-paused *, .motion-paused *::after, .motion-paused { animation-play-state: paused !important; }
+.brand-logo { border-radius: 12px; box-shadow: 0 0 18px #8bdeff22; transition: transform .3s, box-shadow .3s; }
+a:hover .brand-logo { transform: rotate(-9deg) scale(1.08); box-shadow: 0 0 24px #8bdeff55; }
+.site-header { box-shadow: 0 8px 35px #0002; }
+.home-page main section { scroll-margin-top: 90px; }
+.home-page main h2 { font-size: clamp(1.5rem, 3vw, 2rem); letter-spacing: -.04em; }
+.frost-card { transition: border-color .25s, box-shadow .25s; }
+@media (hover: hover) {
+  .frost-card:hover { border-color: var(--color-line-2); box-shadow: 0 8px 32px #0002, 0 0 24px #8bdeff08; }
+  .home-page a { transition: background-color .2s, color .2s, border-color .2s; }
+}
+@keyframes frost-enter { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes frost-float { 0%, 100% { translate: 0 0; } 50% { translate: 0 -12px; } }
+@keyframes frost-shine { 0%, 65% { transform: translateX(-70%); } 90%, 100% { transform: translateX(70%); } }
+@keyframes frost-snow { 0% { transform: translate3d(0, -10px, 0); opacity: 0; } 10%, 80% { opacity: .7; } 100% { transform: translate3d(35px, 480px, 0); opacity: 0; } }
+@media (max-width: 900px) {
+  .hero-layout { grid-template-columns: 1fr; gap: 24px; }
+  .hero-copy { max-width: 640px; }
+  .frost-scene { width: min(100%, 600px); justify-self: center; padding-inline: 12px; }
+  .frost-crystal { right: 4px; }
+  .hero-request { margin-top: 0; }
+}
+@media (max-width: 480px) {
+  .site-header nav { gap: 0; font-size: 11px; }
+  .site-header nav > a { padding-inline: 7px; }
+  .site-header .brand-name { font-size: 12px; }
+  .site-header .brand-logo { width: 28px; height: 28px; }
+  .frost-caption { font-size: 10px; }
+  .frost-crystal img { width: 64px; height: 64px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  .frost-snow, .frost-art-shine, .frost-pause { display: none; }
+}
+
+
 @theme {
-  --color-ink: #08090c;
-  --color-panel: #0e1015;
-  --color-panel-2: #14171e;
-  --color-line: #232833;
-  --color-line-2: #2f3542;
-  --color-fg: #e8eaf0;
-  --color-muted: #9aa3b2;
-  --color-dim: #6b7385;
-  --color-mint: #5eead4;
-  --color-mint-ink: #04211c;
-  --color-violet: #a78bfa;
+  --color-ink: #081321;
+  --color-panel: #101f33;
+  --color-panel-2: #172c45;
+  --color-line: #29405b;
+  --color-line-2: #456889;
+  --color-fg: #edf6ff;
+  --color-muted: #b0c5dc;
+  --color-dim: #8ba5c1;
+  --color-mint: #8bdeff;
+  --color-mint-ink: #092438;
+  --color-violet: #b9b7ff;
   --color-ok: #34d399;
   --color-warn: #fbbf24;
   --color-bad: #f87171;
@@ -19,6 +78,11 @@
 }
 
 @layer base {
+  :focus-visible {
+    outline: 2px solid var(--color-mint);
+    outline-offset: 4px;
+  }
+
   * {
     border-color: var(--color-line);
   }
@@ -54,7 +118,7 @@
   .glow {
     background: radial-gradient(
       600px 240px at 50% -40px,
-      rgba(94, 234, 212, 0.16),
+      rgba(139, 222, 255, 0.16),
       transparent 70%
     );
   }

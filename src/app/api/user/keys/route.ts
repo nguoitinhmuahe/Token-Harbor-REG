@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getSessionProfile } from "@/lib/auth";
 import { createSupabaseServer } from "@/lib/supabase/ssr";
 import { createServiceClient } from "@/lib/supabase/server";
 import { generateApiKey } from "@/lib/crypto";
@@ -31,12 +32,11 @@ function parseBody(raw: unknown): Record<string, unknown> | null {
 }
 
 export async function GET(req: Request): Promise<NextResponse> {
-  const supabase = await createSupabaseServer();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return fail("Unauthorized.", 401);
+  const session = await getSessionProfile();
+  if (!session) return fail("Sign in required", 401);
+  if (session.profile.is_banned) return fail("Account is banned", 403);
 
+  const supabase = await createSupabaseServer();
   const url = new URL(req.url);
   const page = parsePage(url.searchParams.get("page"));
   const from = (page - 1) * PAGE_SIZE;
@@ -45,7 +45,7 @@ export async function GET(req: Request): Promise<NextResponse> {
   const { data, error, count } = await supabase
     .from("api_keys")
     .select(LIST_COLUMNS, { count: "exact" })
-    .eq("user_id", user.id)
+    .eq("user_id", session.userId)
     .order("created_at", { ascending: false })
     .range(from, to);
 
@@ -76,11 +76,9 @@ export async function GET(req: Request): Promise<NextResponse> {
 }
 
 export async function POST(req: Request): Promise<NextResponse> {
-  const supabase = await createSupabaseServer();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return fail("Unauthorized.", 401);
+  const session = await getSessionProfile();
+  if (!session) return fail("Sign in required", 401);
+  if (session.profile.is_banned) return fail("Account is banned", 403);
 
   let raw: unknown;
   try {
@@ -130,7 +128,7 @@ export async function POST(req: Request): Promise<NextResponse> {
   const { data, error } = await createServiceClient()
     .from("api_keys")
     .insert({
-      user_id: user.id,
+      user_id: session.userId,
       name,
       key_hash: generated.hash,
       key_display: generated.display,

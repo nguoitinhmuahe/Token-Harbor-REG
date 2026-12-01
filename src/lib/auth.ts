@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { redirect } from "next/navigation";
 import { createSupabaseServer } from "@/lib/supabase/ssr";
 import { createServiceClient } from "@/lib/supabase/server";
@@ -9,7 +10,8 @@ export interface SessionProfile {
   profile: Profile;
 }
 
-export async function getSessionProfile(): Promise<SessionProfile | null> {
+// Deduplicate layout/page checks within one render, never across users or requests.
+export const getSessionProfile = cache(async (): Promise<SessionProfile | null> => {
   const supabase = await createSupabaseServer();
   const {
     data: { user },
@@ -24,7 +26,7 @@ export async function getSessionProfile(): Promise<SessionProfile | null> {
 
   if (!profile) return null;
   return { userId: user.id, email: profile.email || user.email || "", profile };
-}
+});
 
 export async function requireUser(): Promise<SessionProfile> {
   const session = await getSessionProfile();

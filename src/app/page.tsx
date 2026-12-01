@@ -10,6 +10,7 @@ import { env } from "@/lib/env";
 import { publicModels, type PublicModel } from "@/lib/models";
 import { PACKAGES } from "@/lib/packages";
 import { SiteNav } from "@/components/site-nav";
+import { FrostScene } from "@/components/frost-scene";
 import {
   Badge,
   Card,
@@ -96,7 +97,7 @@ function Snippet({
   code: string;
 }) {
   return (
-    <Card className="flex flex-col gap-3 p-0">
+    <Card className="flex min-w-0 flex-col gap-3 p-0">
       <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
         <div className="flex items-center gap-2 text-[12px] text-muted">
           <Terminal size={14} className="text-dim" />
@@ -121,19 +122,20 @@ export default async function HomePage() {
   const site = env.publicSiteUrl;
 
   return (
-    <div className="min-h-dvh bg-ink">
+    <div className="home-page min-h-dvh bg-ink">
       <SiteNav />
 
       {/* Hero */}
-      <section className="glow relative overflow-hidden border-b border-line/60">
-        <div className="grid-bg absolute inset-0" />
-        <div className="relative mx-auto max-w-6xl px-4 pb-16 pt-16 md:pb-24 md:pt-24">
-          <Badge tone="mint" className="mb-5">
-            Multi-provider gateway
+      <section className="frost-hero relative overflow-hidden border-b border-line/60">
+        <div className="grid-bg absolute inset-0" aria-hidden="true" />
+        <div className="hero-layout relative mx-auto max-w-6xl px-4 pb-12 pt-12 md:pb-20 md:pt-20">
+          <div className="hero-copy">
+          <Badge tone="mint" className="mb-6">
+            <span className="mr-2 size-1.5 rounded-full bg-mint" />
+            Your models. One connection.
           </Badge>
-          <h1 className="max-w-3xl text-4xl font-semibold leading-[1.1] tracking-tight md:text-6xl">
-            One endpoint for{" "}
-            <span className="text-mint">every model</span> you ship.
+          <h1 className="hero-title">
+            All your models.<br />One clear route.
           </h1>
           <p className="mt-5 max-w-2xl text-[15px] text-muted md:text-base">
             VxezeRouter routes OpenAI- and Anthropic-compatible traffic across a
@@ -167,7 +169,9 @@ export default async function HomePage() {
             <Badge tone="neutral">Claude Code</Badge>
           </div>
 
-          <div className="mt-10 max-w-3xl">
+          </div>
+          <FrostScene />
+          <div className="hero-request mt-6 min-w-0">
             <Card className="bg-panel/80 p-0 backdrop-blur">
               <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
                 <span className="text-[12px] text-muted">First request</span>

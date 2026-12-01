@@ -22,6 +22,7 @@ export const metadata: Metadata = {
   },
   description:
     "OpenAI- and Anthropic-compatible LLM gateway with prepaid credits, upstream key failover and per-key rate limits.",
+  icons: { icon: "/brand/logo.jpg", apple: "/brand/logo.jpg" },
 };
 
 export default function RootLayout({

@@ -29,7 +29,32 @@ const upstream = http.createServer((req, res) => {
   req.on("end", () => {
     const body = JSON.parse(raw || "{}");
     const bearer = (req.headers.authorization || req.headers["x-api-key"] || "").replace("Bearer ", "");
-    seen.push({ key: bearer, model: body.model, stream: !!body.stream, path: req.url, authorization: req.headers.authorization, apiKey: req.headers["x-api-key"] });
+    seen.push({ key: bearer, model: body.model, stream: !!body.stream, path: req.url, authorization: req.headers.authorization, apiKey: req.headers["x-api-key"], anthropicVersion: req.headers["anthropic-version"], system: body.system });
+
+    if (req.url === "/native/v1/messages") {
+      const message = {
+        id: "msg_native",
+        type: "message",
+        role: "assistant",
+        model: body.model,
+        content: [{ type: "text", text: "Native hello" }],
+        stop_reason: "end_turn",
+        stop_sequence: null,
+        usage: { input_tokens: 11, output_tokens: 7, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      };
+      if (body.stream) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        const event = (payload) => `event: ${payload.type}\ndata: ${JSON.stringify(payload)}\n\n`;
+        res.write(event({ type: "message_start", message: { ...message, content: [], usage: { ...message.usage, output_tokens: 0 } } }));
+        res.write(event({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }));
+        res.write(event({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Native hello" } }));
+        res.write(event({ type: "content_block_stop", index: 0 }));
+        res.write(event({ type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 7 } }));
+        return res.end(event({ type: "message_stop" }));
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify(message));
+    }
 
     if (bearer === "up-429") {
       res.writeHead(429, { "content-type": "application/json", "retry-after": "60" });
@@ -158,21 +183,29 @@ const zeroKey = await key(pZero, "zero");
 const bannedKey = await key(pBanned, "banned");
 const disabled = await key(p1, "off", { is_active: false });
 
-const [provider, otherProvider] = await rest("providers", [
+const [provider, otherProvider, nativeProvider, fullProvider] = await rest("providers", [
   { name: "E2E pool", slug: "e2e-pool", base_url: `http://127.0.0.1:${UPSTREAM_PORT}/provider`, auth_style: "x-api-key", chat_path: "/custom-chat" },
   { name: "Other pool", slug: "e2e-other", base_url: `http://127.0.0.1:${UPSTREAM_PORT}` },
+  { name: "Native pool", slug: "e2e-native", base_url: `http://127.0.0.1:${UPSTREAM_PORT}/native/v1`, auth_style: "x-api-key", chat_path: "/messages" },
+  { name: "Full endpoint pool", slug: "e2e-full-endpoint", base_url: `http://127.0.0.1:${UPSTREAM_PORT}/full/v1/chat/completions`, chat_path: "/chat/completions" },
 ]);
-const [u1, u2, pinned, outsider] = await rest("upstream_keys", [
+const [u1, u2, pinned, outsider, nativeKey, fullKey, cooled] = await rest("upstream_keys", [
   { label: "u1", api_key: "up-429", provider_id: provider.id, base_url: "http://127.0.0.1:1/wrong-key-url", last_used_at: "2001-01-01T00:00:00Z" },
   { label: "u2", api_key: "up-good", provider_id: provider.id, base_url: "http://127.0.0.1:1/wrong-key-url", last_used_at: "2002-01-01T00:00:00Z" },
   { label: "pinned", api_key: "up-pinned", provider_id: provider.id, base_url: "http://127.0.0.1:1/wrong-key-url", last_used_at: new Date().toISOString() },
   { label: "outsider", api_key: "up-outsider", provider_id: otherProvider.id, base_url: `http://127.0.0.1:${UPSTREAM_PORT}`, last_used_at: "2000-01-01T00:00:00Z" },
+  { label: "native", api_key: "up-native", provider_id: nativeProvider.id, base_url: "http://127.0.0.1:1/wrong-key-url", last_used_at: new Date().toISOString() },
+  { label: "full", api_key: "up-full", provider_id: fullProvider.id, base_url: "http://127.0.0.1:1/wrong-key-url", last_used_at: new Date().toISOString() },
+  { label: "cooled", api_key: "up-cooled", provider_id: provider.id, base_url: "http://127.0.0.1:1/wrong-key-url", last_used_at: new Date().toISOString(), cooldown_until: new Date(Date.now() + 600_000).toISOString() },
 ]);
 await sql("delete from models");
 await rest("models", [
   { alias: "m1", name: "M1", upstream_model: "gpt-test", provider_id: provider.id, context_window: 8000, price_in_per_mtok: 500000, price_out_per_mtok: 1000000 },
   { alias: "pinned", name: "Pinned", upstream_model: "gpt-pinned", provider_id: provider.id, upstream_key_id: pinned.id },
+  { alias: "cooled", name: "Cooled", upstream_model: "gpt-cooled", provider_id: provider.id, upstream_key_id: cooled.id },
   { alias: "inactive", name: "Inactive", upstream_model: "must-not-run", is_active: false },
+  { alias: "native-claude", name: "Native Claude", upstream_model: "claude-opus-5-5", provider_id: nativeProvider.id, upstream_key_id: nativeKey.id, context_window: 200000, price_in_per_mtok: 500000, price_out_per_mtok: 1000000 },
+  { alias: "full", name: "Full endpoint", upstream_model: "gpt-full", provider_id: fullProvider.id, upstream_key_id: fullKey.id },
 ]);
 
 if (process.env.E2E_DEBUG) {
@@ -314,6 +347,87 @@ await new Promise((r) => setTimeout(r, 600));
 logs = await usageRows();
 check("anthropic usage tagged", logs.at(-1)?.endpoint === "anthropic");
 
+// native anthropic upstream (chat_path /messages)
+const nativeStart = seen.length;
+const nres = await chat(good.plain, { model: "native-claude", messages: [{ role: "system", content: "be nice" }, { role: "user", content: "hi" }] });
+const nbody = await nres.json();
+check("native chat -> 200", nres.status === 200, JSON.stringify(nbody).slice(0, 160));
+check("native chat returns chat.completion", nbody.object === "chat.completion" && nbody.choices?.[0]?.message?.content === "Native hello" && nbody.model === "native-claude", JSON.stringify(nbody).slice(0, 200));
+check("native chat reports anthropic usage", nbody.usage?.prompt_tokens === 11 && nbody.usage?.completion_tokens === 7, JSON.stringify(nbody.usage));
+check("native chat finish reason mapped", nbody.choices?.[0]?.finish_reason === "stop", String(nbody.choices?.[0]?.finish_reason));
+const nseen = seen[nativeStart];
+check("native chat hits the exact messages path", nseen?.path === "/native/v1/messages", nseen?.path);
+check("native chat maps the upstream model", nseen?.model === "claude-opus-5-5", nseen?.model);
+check("native chat uses its pinned key", nseen?.key === "up-native" && nseen?.apiKey === "up-native" && !nseen?.authorization, JSON.stringify(nseen));
+check("native chat sends anthropic-version", nseen?.anthropicVersion === "2023-06-01", nseen?.anthropicVersion);
+check("native chat converts system to leading blocks", JSON.stringify(nseen?.system) === JSON.stringify([{ type: "text", text: "be nice" }]), JSON.stringify(nseen?.system));
+await new Promise((r) => setTimeout(r, 400));
+logs = await usageRows();
+check("native chat billed from upstream tokens", logs.at(-1)?.prompt_tokens === 11 && logs.at(-1)?.completion_tokens === 7 && logs.at(-1)?.credits_charged === 13, JSON.stringify(logs.at(-1)));
+check("native chat usage endpoint tagged openai", logs.at(-1)?.endpoint === "openai" && logs.at(-1)?.model === "native-claude");
+
+const nstream = await chat(good.plain, { model: "native-claude", stream: true, stream_options: { include_usage: true }, messages: [{ role: "user", content: "hi" }] });
+const ntext = await nstream.text();
+check("native chat stream returns SSE", nstream.headers.get("content-type")?.includes("text/event-stream") === true);
+check("native chat stream translates deltas", ntext.includes("Native hello") && ntext.includes("[DONE]") && !ntext.includes("message_start"));
+const nchunks = ntext.split("\n").filter((l) => l.startsWith("data: ") && !l.includes("[DONE]")).map((l) => JSON.parse(l.slice(6)));
+check("native chat stream renames model", nchunks.every((c) => c.model === "native-claude"));
+check("native chat stream emits usage chunk", nchunks.some((c) => c.usage?.prompt_tokens === 11 && c.usage?.completion_tokens === 7));
+await new Promise((r) => setTimeout(r, 600));
+logs = await usageRows();
+check("native chat stream billed", logs.at(-1)?.prompt_tokens === 11 && logs.at(-1)?.completion_tokens === 7 && logs.at(-1)?.credits_charged === 13, JSON.stringify(logs.at(-1)));
+
+const nmsgStart = seen.length;
+const nmsg = await fetch(`${base}/v1/messages`, {
+  method: "POST",
+  headers: { "content-type": "application/json", "x-api-key": good.plain, "anthropic-version": "2023-06-01" },
+  body: JSON.stringify({ model: "native-claude", max_tokens: 64, system: [{ type: "text", text: "native" }], messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }] }),
+});
+const nmsgBody = await nmsg.json();
+check("native messages -> 200", nmsg.status === 200, JSON.stringify(nmsgBody).slice(0, 160));
+check("native messages passes the anthropic body through", nmsgBody.type === "message" && nmsgBody.content?.[0]?.text === "Native hello");
+check("native messages rewrites the public alias", nmsgBody.model === "native-claude", nmsgBody.model);
+check("native messages preserves anthropic usage", nmsgBody.usage?.input_tokens === 11 && nmsgBody.usage?.output_tokens === 7, JSON.stringify(nmsgBody.usage));
+check("native messages preserves native fields", JSON.stringify(seen[nmsgStart]?.system) === JSON.stringify([{ type: "text", text: "native" }]), JSON.stringify(seen[nmsgStart]?.system));
+await new Promise((r) => setTimeout(r, 400));
+logs = await usageRows();
+check("native messages billed", logs.at(-1)?.prompt_tokens === 11 && logs.at(-1)?.completion_tokens === 7 && logs.at(-1)?.credits_charged === 13, JSON.stringify(logs.at(-1)));
+check("native messages endpoint tagged anthropic", logs.at(-1)?.endpoint === "anthropic");
+
+const nstreamRes = await fetch(`${base}/v1/messages`, {
+  method: "POST",
+  headers: { "content-type": "application/json", "x-api-key": good.plain },
+  body: JSON.stringify({ model: "native-claude", max_tokens: 64, stream: true, messages: [{ role: "user", content: "hi" }] }),
+});
+const nstreamText = await nstreamRes.text();
+check("native messages stream returns SSE", nstreamRes.headers.get("content-type")?.includes("text/event-stream") === true);
+check("native messages stream passes events through", nstreamText.includes("event: message_start") && nstreamText.includes("event: message_stop") && nstreamText.includes("Native hello") && !nstreamText.includes("[DONE]"));
+const nstart = nstreamText.split("\n").filter((l) => l.startsWith("data:")).map((l) => JSON.parse(l.slice(5))).find((e) => e.type === "message_start");
+check("native messages stream renames model", nstart?.message?.model === "native-claude", nstart?.message?.model);
+await new Promise((r) => setTimeout(r, 600));
+logs = await usageRows();
+check("native messages stream billed", logs.at(-1)?.prompt_tokens === 11 && logs.at(-1)?.completion_tokens === 7 && logs.at(-1)?.credits_charged === 13, JSON.stringify(logs.at(-1)));
+
+// A provider saved with the full endpoint in base_url must not get chat_path
+// appended again (that posted to /v1/chat/completions/chat/completions).
+const fullStart = seen.length;
+const fullRes = await chat(good.plain, { model: "full", messages: [{ role: "user", content: "hi" }] });
+await fullRes.text();
+check("full-endpoint provider -> 200", fullRes.status === 200, String(fullRes.status));
+check("full-endpoint base_url is not doubled", seen.length === fullStart + 1 && seen.at(-1)?.path === "/full/v1/chat/completions", JSON.stringify(seen.slice(fullStart)));
+check("full-endpoint uses its pinned key", seen.at(-1)?.key === "up-full", seen.at(-1)?.key);
+
+// A client whose own base URL is the full endpoint posts to the doubled path.
+const doubledStart = seen.length;
+const doubled = await fetch(`${base}/v1/chat/completions/chat/completions`, {
+  method: "POST",
+  headers: { "content-type": "application/json", authorization: `Bearer ${good.plain}` },
+  body: JSON.stringify({ model: "m1", messages: [{ role: "user", content: "hi" }] }),
+});
+await doubled.text();
+check("doubled inbound path -> 200", doubled.status === 200, String(doubled.status));
+check("doubled inbound path is collapsed", seen.length === doubledStart + 1 && seen.at(-1)?.path === "/provider/custom-chat", seen.at(-1)?.path);
+
 // Regression cases use an isolated key so the ordinary RPM assertions stay unchanged.
 const regressionKey = await key(p1, "regressions");
 for (const endpoint of ["chat/completions", "messages"]) {
@@ -371,8 +485,24 @@ check("pinned model uses only its key", pinnedResponse.status === 200 && seen.le
 await rest(`upstream_keys?id=eq.${pinned.id}`, { status: "exhausted" }, "PATCH");
 const exhaustedStart = seen.length;
 const exhaustedResponse = await chat(good.plain, { model: "pinned", messages: [{ role: "user", content: "hi" }] });
-await exhaustedResponse.text();
+const exhaustedBody = await exhaustedResponse.json().catch(() => ({}));
 check("exhausted pin fails without pool spillover", exhaustedResponse.status === 502 && seen.length === exhaustedStart);
+check("exhausted pin names the quota block", exhaustedBody?.error?.message?.includes("out of quota") === true, JSON.stringify(exhaustedBody));
+
+// A pin inside its cooldown window makes no upstream attempt; the reply must
+// say so instead of the bare "no upstream" fallback.
+const cooledStart = seen.length;
+const cooledResponse = await chat(good.plain, { model: "cooled", messages: [{ role: "user", content: "hi" }] });
+const cooledBody = await cooledResponse.json().catch(() => ({}));
+check("cooling pin fails without an upstream attempt", cooledResponse.status === 502 && seen.length === cooledStart);
+check("cooling pin names the cooldown", cooledBody?.error?.message?.includes("cooling down") === true, JSON.stringify(cooledBody));
+const cooledMessages = await fetch(`${base}/v1/messages`, {
+  method: "POST",
+  headers: { "content-type": "application/json", "x-api-key": good.plain },
+  body: JSON.stringify({ model: "cooled", max_tokens: 32, messages: [{ role: "user", content: "hi" }] }),
+});
+const cooledMessagesBody = await cooledMessages.json().catch(() => ({}));
+check("cooling pin names the cooldown on /v1/messages", cooledMessages.status === 502 && cooledMessagesBody?.error?.message?.includes("cooling down") === true, JSON.stringify(cooledMessagesBody));
 await rest(`providers?id=eq.${provider.id}`, { is_active: false }, "PATCH");
 const disabledStart = seen.length;
 const disabledProviderResponse = await chat(good.plain, { model: "m1", messages: [{ role: "user", content: "hi" }] });

@@ -1,9 +1,16 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  poweredByHeader: false,
   reactStrictMode: true,
   async rewrites() {
     return [
+      // A client whose base URL is the full endpoint posts to
+      // /v1/chat/completions/chat/completions; collapse it instead of 404ing.
+      {
+        source: "/v1/chat/completions/chat/completions",
+        destination: "/api/v1/chat/completions",
+      },
       { source: "/v1/:path*", destination: "/api/v1/:path*" },
     ];
   },

@@ -1,4 +1,5 @@
 import { env } from "@/lib/env";
+import { hostAllowed } from "@/lib/egress";
 import { getSettings } from "@/lib/settings";
 
 type Kind = "discord" | "telegram" | "generic";
@@ -31,6 +32,13 @@ export async function notifyAdmin(
 
   const kind = kindOf(target);
   try {
+    const parsed = new URL(target);
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      !hostAllowed(parsed.hostname)
+    ) {
+      return;
+    }
     await fetch(target, {
       method: "POST",
       headers: { "content-type": "application/json" },

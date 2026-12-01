@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getSessionProfile } from "@/lib/auth";
 import { createSupabaseServer } from "@/lib/supabase/ssr";
 import { PAGE_SIZE, type Endpoint } from "@/lib/types";
 
@@ -62,11 +63,11 @@ export async function GET(req: Request): Promise<NextResponse> {
   const url = new URL(req.url);
   const page = pageFromParam(url.searchParams.get("page"));
 
+  const session = await getSessionProfile();
+  if (!session) return fail("Sign in required", 401);
+  if (session.profile.is_banned) return fail("Account is banned", 403);
+
   const supabase = await createSupabaseServer();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return fail("Not authenticated", 401);
 
   const from = (page - 1) * PAGE_SIZE;
   const to = from + PAGE_SIZE - 1;
@@ -76,7 +77,7 @@ export async function GET(req: Request): Promise<NextResponse> {
     .select(
       "id, endpoint, model, prompt_tokens, completion_tokens, credits_charged, status_code, latency_ms, created_at, api_key_id",
     )
-    .eq("user_id", user.id)
+    .eq("user_id", session.userId)
     .order("created_at", { ascending: false })
     .order("id", { ascending: false })
     .range(from, to);
@@ -87,7 +88,7 @@ export async function GET(req: Request): Promise<NextResponse> {
 
   const { data: aggregateRows, error: aggregateError } = await supabase.rpc(
     "usage_stats",
-    { p_user: user.id, p_since: null },
+    { p_user: session.userId, p_since: null },
   );
 
   if (aggregateError) return fail(aggregateError.message, 500);

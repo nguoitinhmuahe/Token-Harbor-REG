@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
+import { hostAllowed } from "@/lib/egress";
 import { createServiceClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
@@ -54,6 +55,9 @@ function normalizeUrl(value: string): string | null {
   try {
     const url = new URL(value);
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    // Reject blocked hosts (metadata/link-local) at storage time too; the
+    // serving path re-checks at fetch time, which is what actually stops SSRF.
+    if (!hostAllowed(url.hostname)) return null;
     url.pathname = url.pathname.replace(/\/+$/, "");
     url.hash = "";
     // A special-scheme URL serializes an empty path back to "/", so a bare

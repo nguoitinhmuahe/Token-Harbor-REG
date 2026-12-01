@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { LogOut } from "lucide-react";
 import { cn } from "@/components/ui";
@@ -33,7 +34,8 @@ export function AppShell({
   return (
     <div className="mx-auto flex min-h-screen max-w-6xl gap-6 px-4 py-5">
       <aside className="hidden w-52 shrink-0 flex-col md:flex">
-        <Link href="/" className="mb-6 text-[13px] font-semibold tracking-tight">
+        <Link href="/" className="mb-6 flex items-center gap-2 text-[13px] font-semibold tracking-tight">
+          <Image className="brand-logo" src="/brand/logo.jpg" alt="" width={30} height={30} />
           VxezeRouter
           <span className="ml-1.5 rounded bg-panel-2 px-1.5 py-0.5 text-[10px] font-medium text-muted">
             {badge ?? "app"}

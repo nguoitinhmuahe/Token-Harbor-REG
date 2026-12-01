@@ -1,11 +1,11 @@
 "use client";
 
 import Link from "next/link";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import {
   ArrowRight,
-  Boxes,
   Braces,
   Coins,
   Eye,
@@ -63,7 +63,7 @@ function friendlyError(message: string): string {
   if (m.includes("rate limit") || m.includes("too many")) {
     return "Too many attempts. Wait a minute and try again.";
   }
-  return message;
+  return "Something went wrong. Please try again.";
 }
 
 function validate(fields: Fields, mode: Mode): FieldErrors {
@@ -158,9 +158,7 @@ export function AuthAside({
           href="/"
           className="inline-flex items-center gap-2 text-[13px] font-semibold text-fg"
         >
-          <span className="grid size-7 place-items-center rounded-md bg-mint/15 text-mint">
-            <Boxes size={15} />
-          </span>
+          <Image className="brand-logo" src="/brand/logo.jpg" alt="" width={36} height={36} />
           VxezeRouter
         </Link>
 
@@ -393,9 +391,7 @@ export function AuthForm({ mode, next, initialError }: AuthFormProps) {
         href="/"
         className="mb-6 inline-flex items-center gap-2 text-[13px] font-semibold lg:hidden"
       >
-        <span className="grid size-7 place-items-center rounded-md bg-mint/15 text-mint">
-          <Boxes size={15} />
-        </span>
+        <Image className="brand-logo" src="/brand/logo.jpg" alt="" width={30} height={30} />
         VxezeRouter
       </Link>
 
