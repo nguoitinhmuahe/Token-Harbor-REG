@@ -107,8 +107,7 @@ _POOL_HOST = _POOL_SPLIT.hostname or "tokenharbor.ai"
 _POOL_PORT = _POOL_SPLIT.port or 443
 _POOL_BASE = (_POOL_SPLIT.path or "").rstrip("/")
 
-POOL_PROXY_FILE = os.path.join(HERE, ".pool_proxy")
-PROXY_AUTO = bool((os.environ.get("GATE_POOL_PROXY") or "").strip())
+PROXY_AUTO = False
 _PROXY_CACHE = {"raw": "", "at": 0.0}
 
 
@@ -121,21 +120,7 @@ def _clean_proxy(px: str) -> str:
 
 
 def pool_proxy() -> str:
-    env = _clean_proxy(os.environ.get("GATE_POOL_PROXY") or "")
-    if env:
-        return env
-    try:
-        mt = os.path.getmtime(POOL_PROXY_FILE)
-    except OSError:
-        return ""
-    if _PROXY_CACHE["at"] != mt:
-        try:
-            with open(POOL_PROXY_FILE, "r", encoding="utf-8") as f:
-                _PROXY_CACHE["raw"] = _clean_proxy(f.read())
-        except OSError:
-            _PROXY_CACHE["raw"] = ""
-        _PROXY_CACHE["at"] = mt
-    return _PROXY_CACHE["raw"]
+    return ""
 
 
 _PROXY_ROT_AT = 0.0
@@ -304,15 +289,56 @@ def _conn_v6(src: str):
     raise last or OSError("connect v6 failed")
 
 
+_VPN_SRC = {"ip": "", "at": 0.0}
+
+
+def _vpn_src() -> str:
+    now = time.monotonic()
+    if now - _VPN_SRC["at"] < 20.0:
+        return _VPN_SRC["ip"]
+    _VPN_SRC["at"] = now
+    ip = ""
+    try:
+        import subprocess
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "(Get-NetIPAddress -InterfaceAlias 'ExpressVPN' -AddressFamily IPv4 "
+             "-ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress"],
+            capture_output=True, text=True, timeout=8,
+            creationflags=0x08000000).stdout.strip()
+        if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", out):
+            ip = out
+    except Exception:
+        ip = ""
+    _VPN_SRC["ip"] = ip
+    return ip
+
+
 def _conn_v4():
     ips = v6dns.resolve_v4(_POOL_HOST)
     if not ips:
         return http.client.HTTPSConnection(_POOL_HOST, _POOL_PORT,
                                            timeout=POOL_TIMEOUT)
     last = None
+    _vsrc = _vpn_src() if vpn_on() else ""
     for ip in ips:
         try:
-            s = socket.create_connection((ip, _POOL_PORT), POOL_TIMEOUT)
+            if _vsrc:
+                try:
+                    s = socket.create_connection((ip, _POOL_PORT), POOL_TIMEOUT,
+                                                 source_address=(_vsrc, 0))
+                except OSError:
+                    _VPN_SRC["at"] = 0.0
+                    _v2 = _vpn_src() if vpn_on() else ""
+                    if _v2 and _v2 != _vsrc:
+                        _vsrc = _v2
+                        s = socket.create_connection((ip, _POOL_PORT), POOL_TIMEOUT,
+                                                     source_address=(_v2, 0))
+                    else:
+                        _vsrc = ""
+                        s = socket.create_connection((ip, _POOL_PORT), POOL_TIMEOUT)
+            else:
+                s = socket.create_connection((ip, _POOL_PORT), POOL_TIMEOUT)
             ss = _SSL_CTX.wrap_socket(s, server_hostname=_POOL_HOST)
             c = http.client.HTTPSConnection(_POOL_HOST, _POOL_PORT,
                                             timeout=POOL_TIMEOUT)
@@ -325,6 +351,62 @@ def _conn_v4():
 
 def ask_proxy_rotate(min_gap: float = 60.0) -> None:
     return
+
+
+INJECT_JSON = os.path.join(HERE, ".gate_inject.json")
+_INJ = {"mt": -1.0, "cfg": {}}
+
+
+def inject_cfg() -> dict:
+    try:
+        mt = os.path.getmtime(INJECT_JSON)
+    except OSError:
+        return {}
+    if mt != _INJ["mt"]:
+        _INJ["mt"] = mt
+        try:
+            with open(INJECT_JSON, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            _INJ["cfg"] = d if isinstance(d, dict) else {}
+        except Exception:
+            _INJ["cfg"] = {}
+    return _INJ["cfg"]
+
+
+def inject_apply(o, model: str):
+    cfg = inject_cfg()
+    if not cfg.get("enabled"):
+        return o
+    want = str(cfg.get("model") or "").strip()
+    if not want or _pool_model_name(str(model or "")) != _pool_model_name(want):
+        return o
+    path = str(cfg.get("file") or "").strip()
+    if not path:
+        return o
+    if not os.path.isabs(path):
+        path = os.path.join(HERE, path)
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return o
+    text = text.strip()
+    if not text:
+        return o
+    msgs = o.get("messages")
+    if not isinstance(msgs, list):
+        return o
+    head = {"role": "system", "content": text}
+    if str(cfg.get("mode") or "prepend").strip().lower() == "replace":
+        rest = [m for m in msgs
+                if not (isinstance(m, dict) and m.get("role") == "system")]
+    else:
+        rest = list(msgs)
+    out = dict(o)
+    out["messages"] = [head] + rest
+    with _lock:
+        _stats["inject"] = _stats.get("inject", 0) + 1
+    return out
 
 
 def _sanitize_openai(o):
@@ -743,25 +825,78 @@ POOL_MODELS = tuple(x.strip() for x in (
 UP_MODELS = tuple(x.strip().lower() for x in
                   (os.environ.get("GATE_UP_MODELS") or "").split(",") if x.strip())
 _UP_PFX = {"at": 0.0, "set": set()}
+_UP_NODES = {"at": 0.0, "map": {}}
+_UP_CAT = {"at": 0.0, "map": {}}
+_DENY: dict = {}
+_DENY_LOCK = threading.Lock()
 
 
-def up_prefixes() -> set:
+def _deny_left(model: str) -> float:
+    with _DENY_LOCK:
+        return max(0.0, _DENY.get(model, 0.0) - time.monotonic())
+
+
+def _deny_set(model: str, secs: float) -> None:
+    with _DENY_LOCK:
+        now = time.monotonic()
+        for k in [k for k, v in list(_DENY.items()) if v <= now]:
+            _DENY.pop(k, None)
+        _DENY[model] = now + secs
+
+
+def up_nodes() -> dict:
     now = time.monotonic()
-    if now - _UP_PFX["at"] < 60 and _UP_PFX["set"]:
-        return _UP_PFX["set"]
+    if now - _UP_NODES["at"] < 60 and _UP_NODES["map"]:
+        return _UP_NODES["map"]
     try:
         req = urllib.request.Request(UP + "/api/provider-nodes",
                                      headers={"Accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=3) as r:
+        with urllib.request.urlopen(req, timeout=4) as r:
             d = json.loads(r.read().decode("utf-8", "replace"))
-        pfx = {str(n.get("prefix") or "").strip().lower()
-               for n in (d.get("nodes") or []) if n.get("prefix")}
-        if pfx:
-            _UP_PFX["set"] = pfx
-            _UP_PFX["at"] = now
+        m = {}
+        for n in (d.get("nodes") or []):
+            p = str(n.get("prefix") or "").strip().lower()
+            if not p:
+                continue
+            m[p] = {"id": n.get("id") or "", "base": n.get("baseUrl") or "",
+                    "name": n.get("name") or ""}
+        if m:
+            _UP_NODES["map"] = m
+            _UP_NODES["at"] = now
     except Exception:
         pass
-    return _UP_PFX["set"]
+    return _UP_NODES["map"]
+
+
+def _is_th_node(node: dict) -> bool:
+    return "tokenharbor" in str((node or {}).get("base") or "").lower()
+
+
+def up_catalog() -> dict:
+    now = time.monotonic()
+    if now - _UP_CAT["at"] < 300 and _UP_CAT["map"]:
+        return _UP_CAT["map"]
+    try:
+        req = urllib.request.Request(UP + "/api/models",
+                                     headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            d = json.loads(r.read().decode("utf-8", "replace"))
+        ids = {v.get("id") for v in up_nodes().values() if v.get("id")}
+        m: dict = {}
+        for it in (d.get("models") or []):
+            p = str(it.get("provider") or "")
+            if p in ids and it.get("model"):
+                m.setdefault(p, set()).add(str(it["model"]).lower())
+        if m:
+            _UP_CAT["map"] = m
+            _UP_CAT["at"] = now
+    except Exception:
+        pass
+    return _UP_CAT["map"]
+
+
+def up_prefixes() -> set:
+    return set(up_nodes().keys())
 
 
 def _up_allowed(model: str, pfx: set) -> bool:
@@ -794,12 +929,12 @@ def _pool_model_name(model: str) -> str:
 def _is_pool_model(model: str) -> bool:
     if not model:
         return False
-    if model.startswith(POOL_PREFIX + "/"):
-        return True
     name = _pool_model_name(model)
+    if not name:
+        return False
     for pm in POOL_MODELS:
         base = pm.split(":")[0]
-        if name == pm or name == base or name.startswith(base):
+        if name == pm or name == base:
             return True
     return False
 POOL_WAIT = float(os.environ.get("GATE_POOL_WAIT") or 6)
@@ -812,7 +947,7 @@ for _extra in (os.environ.get("GATE_TOKEN_FILE") or "").split(";"):
     if _extra and _extra not in POOL_FILES:
         POOL_FILES.append(_extra)
 POOL_FILES = [p for p in POOL_FILES if p]
-KEYPARK = os.path.join(HERE, f".gate_keypark_{PORT}.json")
+KEYPARK = os.path.join(HERE, ".gate_keypark_shared.json")
 PRUNED = os.path.join(HERE, ".gate_pruned.json")
 PRUNED_TXT = os.path.join(HERE, ".gate_pruned.txt")
 NOPLAN = os.path.join(HERE, f".gate_noplan_{PORT}.json")
@@ -953,15 +1088,44 @@ class KeyPool:
         except Exception:
             pass
 
-    def _save(self):
+    def _read_shared(self):
         try:
-            with open(KEYPARK, "w", encoding="utf-8") as f:
+            with open(KEYPARK, encoding="utf-8") as f:
+                raw = json.load(f)
+            return {k: float(v) for k, v in (raw.get("park") or {}).items()}
+        except Exception:
+            return {}
+
+    def _save(self):
+        now = time.time()
+        merged = self._read_shared()
+        for k, v in self.park.items():
+            if v > merged.get(k, 0.0):
+                merged[k] = v
+        merged = {k: v for k, v in merged.items() if v > now}
+        try:
+            tmp = KEYPARK + ".tmp%d" % os.getpid()
+            with open(tmp, "w", encoding="utf-8") as f:
                 json.dump({"ts": time.strftime("%Y-%m-%d %H:%M:%S"),
-                           "park": self.park}, f)
+                           "park": merged}, f)
+            os.replace(tmp, KEYPARK)
         except Exception:
             pass
 
+    def _sync_park(self):
+        mono = time.monotonic()
+        if mono - getattr(self, "_park_chk", 0.0) < 2.0:
+            return
+        self._park_chk = mono
+        shared = self._read_shared()
+        now = time.time()
+        with self.lock:
+            for k, v in shared.items():
+                if v > now and v > self.park.get(k, 0.0):
+                    self.park[k] = v
+
     def pick(self):
+        self._sync_park()
         added = self.reload_if_changed()
         if added:
             LOG.info("keypool reloaded: +%d key(s), %d total",
@@ -1060,10 +1224,17 @@ POOL = KeyPool(POOL_FILES) if KEYPOOL_ON else None
 
 
 def vpn_on() -> bool:
-    return False
+    return VPN
 
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
        "te", "trailers", "transfer-encoding", "upgrade", "host", "content-length"}
+
+
+def _read1(resp, n: int) -> bytes:
+    try:
+        return resp.read1(n)
+    except AttributeError:
+        return resp.read(n)
 
 _lock = threading.Lock()
 _tokens = float(BURST)
@@ -1750,13 +1921,30 @@ class Gate(BaseHTTPRequestHandler):
         self._rid = rid
         self._model = model
         self._an_req = _an
-        if _st and metered:
-            self._begin_sse()
         LOG.debug("req#%d %s len=%d", rid, label, len(body or b""))
         dump(">> REQUEST", f"#{rid} {label}", self.headers, body)
         probe_request(self.headers, f"{method} {path}", body)
 
-        if POOL is not None and metered and _is_pool_model(model):
+        _th = False
+        if metered and jb is not None:
+            if "/" in (model or ""):
+                _node = up_nodes().get((model or "").split("/", 1)[0].lower())
+                _th = bool(_node) and _is_th_node(_node)
+            else:
+                _th = _is_pool_model(model)
+
+        if POOL is not None and metered and _th:
+            if not _is_pool_model(model):
+                _msg = ("tokenharbor chi phuc vu model pool (%s), khong phuc vu '%s'"
+                        % (", ".join(POOL_MODELS), _pool_model_name(model)))
+                LOG.warn("req#%d %s chan model ngoai pool tren tokenharbor -> 404",
+                         rid, label)
+                if _st:
+                    return self._soft(_an, model, True, "not pool model", _msg)
+                out = json.dumps({"error": {
+                    "message": _msg, "type": "invalid_request_error",
+                    "code": "not_pool_model"}}).encode()
+                return self._reply(404, {"Content-Type": "application/json"}, out)
             _up = re.sub(r"^/v1/v1(?=/|$)", "/v1", path)
             _anth = _anth_to_openai(jb) if _up.startswith("/v1/messages") else None
             if "/chat/completions" in _up or _anth is not None:
@@ -1776,20 +1964,11 @@ class Gate(BaseHTTPRequestHandler):
                     "code": "model_not_enabled"}}).encode()
                 return self._reply(404, {"Content-Type": "application/json"}, out)
 
-        if metered and jb is not None and "/" in (model or ""):
-            _pfx = up_prefixes()
-            if _pfx and not _up_allowed(model, _pfx):
-                _p = model.split("/", 1)[0]
-                _msg = ("prefix '%s' khong co provider tren 9router. Dang co: %s"
-                        % (_p, ", ".join(sorted(_pfx))))
-                LOG.warn("req#%d %s chan prefix la -> khong ban len 9router",
-                         rid, label)
-                if _st:
-                    return self._soft(_an, model, True, "unknown prefix", _msg)
-                out = json.dumps({"error": {
-                    "message": _msg, "type": "invalid_request_error",
-                    "code": "unknown_provider_prefix"}}).encode()
-                return self._reply(404, {"Content-Type": "application/json"}, out)
+        _dl = _deny_left(model)
+        if _dl > 0:
+            LOG.warn("req#%d %s model dang bi khoa %.0fs (loi quyen truoc do)"
+                     " -> khong goi upstream", rid, label, _dl)
+            return self._fail(403, "model tam khoa do loi quyen (403)")
 
         while True:
             attempt += 1
@@ -1818,13 +1997,14 @@ class Gate(BaseHTTPRequestHandler):
 
             req = urllib.request.Request(UP + path, data=body if body else None, method=method)
             for k, v in self.headers.items():
-                if k.lower() in HOP:
+                if k.lower() in HOP or k.lower() == "accept-encoding":
                     continue
                 req.add_header(k, v)
             if body:
                 req.add_header("Content-Length", str(len(body)))
             try:
-                with urllib.request.urlopen(req, timeout=min(20.0, UP_TIMEOUT)) as r:
+                _up_to = min(UP_TIMEOUT, 20.0 + len(body or b"") / 100000.0)
+                with urllib.request.urlopen(req, timeout=_up_to) as r:
                     code, hdrs, payload = r.status, r.headers, r
                     if code < 400 or attempt > _retry_eff:
                         with _lock:
@@ -1852,14 +2032,29 @@ class Gate(BaseHTTPRequestHandler):
                     payload = e.read()
                 except Exception:
                     payload = b""
+                _pb = (payload or b"")[:1500]
+                if (code in (401, 403)
+                        or b"No permission" in _pb
+                        or b"new_api_error" in _pb
+                        or b'"code": 403' in _pb
+                        or b'"code":403' in _pb):
+                    _deny_set(model, 180.0)
+                    LOG.warn("req#%d %s -> %d loi quyen -> khoa model 180s,"
+                             " khong thu lai | body=%s", rid, label, code,
+                             _body_text(_pb))
+                    return self._fail(403 if code < 500 else 502,
+                                      "model khong co quyen tren 9router")
                 if code not in (429, 500, 502, 503, 504) or attempt > _retry_eff:
                     with _lock:
                         key = {429: "err429", 503: "err503"}.get(code, "other")
                         _stats[key] += 1
-                    LOG.warn("req#%d %s -> %d (nuot -> 200 rong, attempts %d, %.0fms) | body=%s",
+                    LOG.warn("req#%d %s -> %d (tra loi loi that, attempts %d, %.0fms) | body=%s",
                              rid, label, code, attempt, (time.monotonic() - t0) * 1000,
                              _body_text(payload))
                     dump("<< RESPONSE", f"#{rid} {label}", hdrs, payload)
+                    if not metered:
+                        self._reply(code, hdrs, payload)
+                        return
                     if not self._pool_fb(method, path, body, jb, model, rid,
                                          label, t0, an=_an, why="upstream %d" % code):
                         self._soft(_an, model, _st, "upstream %d" % code)
@@ -1871,6 +2066,8 @@ class Gate(BaseHTTPRequestHandler):
                 if attempt > _retry_eff:
                     LOG.exc("req#%d %s upstream %s (attempt %d)", rid, label,
                             type(e).__name__, attempt)
+                    if not metered:
+                        return self._fail(502, "upstream %s" % type(e).__name__)
                     if not self._pool_fb(method, path, body, jb, model, rid,
                                          label, t0, an=_an,
                                          why="upstream %s" % type(e).__name__):
@@ -1918,6 +2115,8 @@ class Gate(BaseHTTPRequestHandler):
     def _pool_fb(self, method, path, body, jb, model, rid, label, t0, an=False,
                  why=""):
         if POOL is None or not POOL_FALLBACK:
+            return False
+        if not _is_pool_model(model):
             return False
         if body and (b'"image_url"' in body or b'image/png' in body
                      or b'image/jpeg' in body):
@@ -1976,7 +2175,8 @@ class Gate(BaseHTTPRequestHandler):
         if body:
             req.add_header("Content-Length", str(len(payload)))
         try:
-            with urllib.request.urlopen(req, timeout=min(20.0, UP_TIMEOUT)) as r:
+            _up_to = min(UP_TIMEOUT, 20.0 + len(payload or b"") / 100000.0)
+            with urllib.request.urlopen(req, timeout=_up_to) as r:
                 if r.status >= 400:
                     return False
                 self._stream(r.status, r.headers, r)
@@ -2024,12 +2224,14 @@ class Gate(BaseHTTPRequestHandler):
                 _m = _pool_model_name(model)
                 _m = re.sub(r"\[[^\]]*\]\s*$", "", _m).strip()
                 jb2["model"] = _m
+                jb2 = inject_apply(jb2, _m)
                 b2 = json.dumps(jb2, ensure_ascii=False).encode()
             except Exception:
                 b2 = body
         if anth is not None:
             try:
                 anth = _sanitize_openai(dict(anth))
+                anth = inject_apply(anth, model)
                 b2 = json.dumps(anth, ensure_ascii=False).encode()
             except Exception:
                 pass
@@ -2300,6 +2502,15 @@ class Gate(BaseHTTPRequestHandler):
                                 _stats["err429"] += 1
                                 _stats["retried"] += 1
                                 _stats["pool_429"] = _stats.get("pool_429", 0) + 1
+                            if ("free allowance" in _b429
+                                    or "isn't available for this account" in _b429):
+                                POOL.park_key(kid, POOL_ACCOUNT_PARK)
+                                with _lock:
+                                    _stats["pool_allowance"] = _stats.get("pool_allowance", 0) + 1
+                                LOG.warn("req#%d %s key=%s 429 free allowance het -> park %.0fs | %s",
+                                         rid, label, kid, POOL_ACCOUNT_PARK,
+                                         _b429[:120].replace("\n", " "))
+                                continue
                             if _ip429:
                                 _cool = max(15.0, min(float(wait or 0) + 2.0, 180.0))
                                 _src = _res_src if _net == "v6" else ""
@@ -2340,7 +2551,8 @@ class Gate(BaseHTTPRequestHandler):
                             else:
                                 POOL.park_key(kid, wait + 2)
                                 LOG.warn("req#%d %s key=%s 429 -> park %.0fs, "
-                                         "doi key (try %d)", rid, label, kid, wait, tries)
+                                         "doi key (try %d) | %s", rid, label, kid, wait, tries,
+                                         _b429[:160].replace("\n", " "))
                                 if tries >= 6:
                                     _nap = min(_nap * 2, 20.0)
                                     if time.monotonic() + _nap < deadline:
@@ -2487,7 +2699,7 @@ class Gate(BaseHTTPRequestHandler):
                                 continue
                         with _lock:
                             _stats["other"] += 1
-                        LOG.warn("req#%d %s key=%s -> %d (nuot, tra 200 rong) | %s",
+                        LOG.warn("req#%d %s key=%s -> %d (tra loi loi that) | %s",
                                  rid, label, kid, code, _bt[:200])
                         self._soft(is_anth, model, want_stream,
                                    "upstream %d" % code)
@@ -2722,26 +2934,10 @@ class Gate(BaseHTTPRequestHandler):
         }.get(why, "")
         if not text:
             return self._fail(503, "upstream unavailable")
-        with _lock:
-            _stats["soft_err"] = _stats.get("soft_err", 0) + 1
-        opened = getattr(self, "_sse", False) and stream
-        try:
-            body = (_soft_anthropic(model, stream, text) if is_anth
-                    else _soft_openai(model, stream, text))
-            if opened:
-                self._sse_write(body)
-            else:
-                self.send_response(200)
-                self.send_header("Content-Type",
-                                 "text/event-stream" if stream else "application/json")
-                self.send_header("Cache-Control", "no-cache")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                self.wfile.flush()
-        except Exception:
-            pass
-        LOG.warn("req -> tra 200 rong (nuot loi, client khong thay) | %s", why)
+        code = 413 if why == "context too large" else (
+            404 if why in ("model not enabled", "unknown prefix",
+                           "not pool model", "model not on provider") else 503)
+        return self._fail(code, text)
 
     def _fail(self, code: int, msg: str) -> None:
         with _lock:
@@ -2810,10 +3006,10 @@ class Gate(BaseHTTPRequestHandler):
             if clen is not None:
                 self.send_header("Content-Length", str(clen))
             elif streaming:
-                chunked = True
-                self.send_header("Transfer-Encoding", "chunked")
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("X-Accel-Buffering", "no")
+                self.send_header("Connection", "close")
+                self.close_connection = True
             else:
                 self.send_header("Connection", "close")
                 self.close_connection = True
@@ -2855,7 +3051,7 @@ class Gate(BaseHTTPRequestHandler):
         try:
             if chunked:
                 while True:
-                    b = payload.read(8192)
+                    b = _read1(payload, 8192)
                     if not b:
                         break
                     self.wfile.write(b"%x\r\n" % len(b))
@@ -2872,7 +3068,7 @@ class Gate(BaseHTTPRequestHandler):
                 self.wfile.flush()
             else:
                 while True:
-                    b = payload.read(8192)
+                    b = _read1(payload, 8192)
                     if not b:
                         break
                     self.wfile.write(b)

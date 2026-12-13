@@ -104,7 +104,34 @@ CONCURRENT_TASKS = 5
 HEADLESS = True
 
 NET_MODE = "direct"
-VALID_NET = ("direct", "express", "nest", "v6")
+VALID_NET = ("direct", "express", "v6")
+VPNPROXY_PORT = int(os.environ.get("VPNPROXY_PORT") or 21200)
+VPNPROXY_URL = "http://127.0.0.1:%d" % VPNPROXY_PORT
+
+
+def _vpnproxy_up() -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", VPNPROXY_PORT), timeout=1.0):
+            return True
+    except Exception:
+        return False
+
+
+def ensure_vpnproxy() -> bool:
+    if _vpnproxy_up():
+        return True
+    try:
+        subprocess.Popen([sys.executable, "-u", "vpnproxy.py"], cwd=HERE,
+                         creationflags=0x00000008 | (0x08000000 if os.name == "nt" else 0),
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         stdin=subprocess.DEVNULL)
+    except Exception as e:
+        print(f"[NET] vpnproxy start fail {type(e).__name__}")
+    for _ in range(24):
+        time.sleep(0.5)
+        if _vpnproxy_up():
+            return True
+    return False
 ACCS_PER_IP = 4
 ACC_TIMEOUT = 180
 PROXY_PER_IP = ACCS_PER_IP
@@ -1137,6 +1164,8 @@ async def _web_session(context):
         "sec-fetch-mode": "cors",
         "sec-fetch-dest": "empty",
     })
+    if NET_MODE == "express" and ensure_vpnproxy():
+        s.proxies.update({"http": VPNPROXY_URL, "https": VPNPROXY_URL})
     return s
 
 
@@ -1441,8 +1470,6 @@ async def register_one(conn, semaphore, pool, ipbad=None):
             _check_stop()
             proxy = None
             net_locale = net_tz = None
-            if NET_MODE == "nest":
-                NET_MODE = "v6"
             if NET_MODE == "v6":
                 proxy = v6proxy.pick()
                 if proxy:
@@ -1453,7 +1480,16 @@ async def register_one(conn, semaphore, pool, ipbad=None):
                 print(f"[NET] {rand_name} v6 {proxy['server'] if proxy else 'direct'} "
                       f"| {net_locale} {net_tz}")
             elif NET_MODE == "express":
-                print(f"[NET] {rand_name} express {vpn_state['region']}")
+                if await asyncio.to_thread(ensure_vpnproxy):
+                    proxy = {"server": VPNPROXY_URL}
+                    _g = await _exit_locale_tz()
+                    if _g:
+                        net_locale, net_tz = _g
+                    print(f"[NET] {rand_name} express {vpn_state['region']} "
+                          f"via {VPNPROXY_URL}")
+                else:
+                    print(f"[NET] {rand_name} express {vpn_state['region']} "
+                          f"(vpnproxy fail -> direct)")
             else:
                 print(f"[NET] {rand_name} direct")
 
@@ -1899,6 +1935,10 @@ async def main():
         print(f"[VPN] state={vpn.state()} netlock={vpn.networklock() or '?'} "
               f"ip={vpn.current_ip() or 'không có mạng!'} "
               f"ip_nha={HOME_IP['ip'] or '?'}")
+        if NET_MODE == "express":
+            ok_px = await asyncio.to_thread(ensure_vpnproxy)
+            print(f"[VPN] vpnproxy {'ok' if ok_px else 'fail'} "
+                  f"{VPNPROXY_URL if ok_px else ''}")
 
     try:
         per_ip = max(1, ACCS_PER_IP)
@@ -1996,52 +2036,6 @@ async def main():
                     print(f"[VPN] {region}: {why} -> bỏ host, sang host khác")
                 print(f"[BATCH] còn {len(slots)}/{TOTAL_ACCOUNTS} "
                       f"(region {region}, lần thử {attempts})")
-        elif NET_MODE == "nest":
-            NET_MODE = "v6"
-            slots = [0] * TOTAL_ACCOUNTS
-            attempts = 0
-            max_attempts = TOTAL_ACCOUNTS * MAX_TRIES
-            while slots and attempts < max_attempts:
-                if _stop_requested():
-                    break
-                if attempts:
-                    if not await pool.force_rotate():
-                        print("[NET] không lấy được IP mới -> thử lại sau 5s")
-                        await asyncio.sleep(5)
-                        continue
-                batch = min(per_ip, len(slots))
-                jobs = slots[:batch]
-                slots = slots[batch:]
-                attempts += batch
-                tasks = [register_one(conn, semaphore, pool) for _ in range(batch)]
-                results = await asyncio.gather(*tasks, return_exceptions=True)
-                ip_bad = 0
-                for r, tries in zip(results, jobs):
-                    if isinstance(r, BaseException):
-                        print(f"[REG] task lỗi: {type(r).__name__}: {r}")
-                        LOG.exc_obj(r, "[REG] batch task crashed")
-                        code = "error"
-                    else:
-                        code = r.split(":")[0].strip() if isinstance(r, str) else ""
-                    if code == "live":
-                        continue
-                    if code == "stopped":
-                        print("[STOP] bỏ acc còn lại của batch")
-                        break
-                    if code in IP_ROTATE:
-                        ip_bad += 1
-                    if tries + 1 < MAX_TRIES and attempts < max_attempts:
-                        if code in IP_ROTATE:
-                            slots.insert(0, tries + 1)
-                        else:
-                            slots.append(tries + 1)
-                        if UI is not None:
-                            UI.requeue(code)
-                if ip_bad:
-                    print(f"[NET] {ip_bad}/{len(jobs)} acc bị chặn IP "
-                          f"(CF) -> xoay IP, chạy lại trước")
-                print(f"[BATCH] còn {len(slots)}/{TOTAL_ACCOUNTS} "
-                      f"(nest, lần thử {attempts})")
         else:
             slots = [0] * TOTAL_ACCOUNTS
             attempts = 0

@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+import http.client
 
 CTL = r"C:\Program Files\ExpressVPN\expressvpnctl.exe"
 
@@ -27,6 +28,50 @@ BLOCKED = ("china", "hong-kong", "macau", "cuba", "iran", "north-korea",
 IP_URLS = ("https://ipwho.is/", "https://api.ipify.org", "https://ifconfig.me/ip")
 IP_URLS4 = ("https://api4.ipify.org", "https://ipv4.icanhazip.com")
 IP_RE = re.compile(r"[0-9a-fA-F:.]{7,45}")
+
+VPN_IFACE = (os.environ.get("VPN_IFACE") or "ExpressVPN").strip()
+_VSRC = {"ip": "", "at": 0.0}
+_VSRC_LOCK = threading.Lock()
+
+
+def vpn_adapter_ip() -> str:
+    now = time.monotonic()
+    with _VSRC_LOCK:
+        if now - _VSRC["at"] < 15.0:
+            return _VSRC["ip"]
+        _VSRC["at"] = now
+    ip = ""
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "(Get-NetIPAddress -InterfaceAlias '%s' -AddressFamily IPv4 "
+             "-ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress" % VPN_IFACE],
+            capture_output=True, text=True, timeout=10,
+            creationflags=0x08000000 if os.name == "nt" else 0).stdout.strip()
+        if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", out):
+            ip = out
+    except Exception:
+        ip = ""
+    with _VSRC_LOCK:
+        _VSRC["ip"] = ip
+    return ip
+
+
+def _get_text(url: str, src: str = "", timeout: float = 10.0) -> str:
+    from urllib.parse import urlsplit
+    p = urlsplit(url)
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    c = http.client.HTTPSConnection(p.hostname or "", p.port or 443, timeout=timeout,
+                                    context=ctx,
+                                    source_address=(src, 0) if src else None)
+    try:
+        c.request("GET", p.path or "/", headers={"User-Agent": "Mozilla/5.0"})
+        r = c.getresponse()
+        return r.read().decode("utf-8", "replace").strip()
+    finally:
+        c.close()
 
 _LOCK = threading.RLock()
 _LOCK_PATH = os.path.join(tempfile.gettempdir(), "expressvpnctl.lock")
@@ -160,8 +205,18 @@ def public_ip(retries: int = 1) -> str | None:
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
+    src = vpn_adapter_ip()
     for _ in range(max(1, retries)):
         for url in IP_URLS:
+            if src:
+                try:
+                    text = _get_text(url, src)
+                    if text.startswith("{"):
+                        text = (json.loads(text).get("ip") or "").strip()
+                    if IP_RE.fullmatch(text):
+                        return text
+                except Exception:
+                    pass
             try:
                 req = urllib.request.Request(
                     url, headers={"User-Agent": "Mozilla/5.0"})
@@ -181,8 +236,16 @@ def public_ip4(retries: int = 1) -> str | None:
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
+    src = vpn_adapter_ip()
     for _ in range(max(1, retries)):
         for url in IP_URLS4:
+            if src:
+                try:
+                    text = _get_text(url, src)
+                    if IP_RE.fullmatch(text) and ":" not in text:
+                        return text
+                except Exception:
+                    pass
             try:
                 req = urllib.request.Request(
                     url, headers={"User-Agent": "Mozilla/5.0"})

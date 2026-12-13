@@ -215,6 +215,7 @@ tr.new td{animation:rowin .9s ease-out}
       <button data-tab="sessions"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8Z" stroke-linejoin="round"/><path d="M8 12h7" stroke-linecap="round"/></svg>Sessions <span class="bd" id="nb-sessions"></span></button>
       <button data-tab="prov"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14 0 18M12 3c-3 3.5-3 14 0 18" stroke-linecap="round"/></svg>Providers <span class="bd" id="nb-prov"></span></button>
       <button data-tab="gate"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8Z" stroke-linejoin="round"/></svg>Gateway / IP <span class="bd" id="nb-gate"></span></button>
+      <button data-tab="inject"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h9M4 18h6" stroke-linecap="round"/></svg>Inject prompt <span class="bd" id="nb-inject"></span></button>
     </nav>
     <div class="foot">
       <div>dashboard <b id="foot-host">localhost</b></div>
@@ -528,6 +529,45 @@ tr.new td{animation:rowin .9s ease-out}
         </div>
       </div>
     </section>
+    <section class="view" id="v-inject">
+      <div class="grid g2" style="margin-bottom:14px">
+        <div class="card">
+          <h3>inject system prompt</h3>
+          <div class="kv"><span class="k">trạng thái</span><span class="v"><span class="chip" id="ij-chip">?</span></span></div>
+          <div class="kv"><span class="k">model áp dụng</span><span class="v mono" id="ij-model-cur">—</span></div>
+          <div class="kv"><span class="k">file nội dung</span><span class="v mono" id="ij-file-cur">—</span></div>
+          <div class="kv"><span class="k">kích thước</span><span class="v" id="ij-size">—</span></div>
+          <div class="flex" style="margin-top:12px">
+            <label class="chk"><input id="ij-on" type="checkbox"> bật</label>
+            <label>kiểu
+              <select id="ij-mode" style="min-width:150px">
+                <option value="prepend">prepend (giữ system cũ)</option>
+                <option value="replace">replace (bỏ system cũ)</option>
+              </select>
+            </label>
+          </div>
+          <label style="display:block;margin-top:10px">model
+            <select id="ij-model" style="width:100%"></select>
+          </label>
+          <label style="display:block;margin-top:10px">file nội dung
+            <select id="ij-file" style="width:100%"></select>
+          </label>
+          <label style="display:block;margin-top:10px">hoặc đường dẫn tự nhập
+            <input id="ij-path" placeholder="inject/system.md hoặc D:/.../prompt.txt">
+          </label>
+          <div class="flex" style="margin-top:12px">
+            <button class="btn sm acc" id="ij-save">Save</button>
+            <button class="btn sm blue" id="ij-reload">Reload</button>
+          </div>
+          <div class="hint" id="ij-msg" style="margin-top:10px">chỉ áp cho request đi qua pool đúng model đã chọn; nội dung file được chèn thành message system đầu tiên.</div>
+        </div>
+        <div class="card">
+          <h3>preview</h3>
+          <div class="hint" style="margin-bottom:8px">nội dung sẽ gửi làm system đầu tiên</div>
+          <pre id="ij-preview" class="mono" style="white-space:pre-wrap;max-height:420px;overflow:auto;font-size:12px;line-height:1.5">—</pre>
+        </div>
+      </div>
+    </section>
   </div>
 </div>
 <div id="toast"></div>
@@ -565,6 +605,7 @@ const TITLES={overview:['Overview','self-hosted key pool · gateway'],
   reg:['Register','register new accounts + live log'], keys:['Keys','keys in pool vs router'],
   usage:['Usage','scan quota per account'], prov:['Providers','account list in the router'],
   gate:['Gateway / IP','throttle + IP rotation'],
+  inject:['Inject prompt','system prompt tự chèn theo model'],
   sessions:['Sessions','per-chat tokens, captured live at the gateway']};
 let tab='overview';
 $$('#nav button').forEach(b=>{ b.onclick=()=>{
@@ -575,6 +616,7 @@ $$('#nav button').forEach(b=>{ b.onclick=()=>{
   if(tab==='keys') loadKeys();
   if(tab==='usage') loadUsage();
   if(tab==='prov') loadProviders();
+  if(tab==='inject') loadInject();
   clearTimeout(sTimer);
   if(tab==='sessions'){ loadSessions(); sAuto(); loadLive(); lAuto(); }
 };});
@@ -1033,6 +1075,46 @@ $('#rt-stop').onclick=async()=>{ const d=busy($('#rt-stop'),'stopping'); if(!d)r
   try{ const r=await api('/api/vpn/stop',{}); toast(r.ok?'✓ '+r.msg:'error: '+r.msg,!r.ok); }
   catch(e){ toast(e.message,true); } finally{ d(); tickOv(); } };
 
+
+async function loadInject(){
+  let d; try{ d=await api('/api/inject'); }catch(e){ return; }
+  $('#ij-on').checked=!!d.enabled;
+  $('#ij-mode').value=d.mode||'prepend';
+  const ms=d.models||[]; const fm=$('#ij-model');
+  fm.innerHTML=ms.map(m=>`<option value="${enc(m)}">${enc(m)}</option>`).join('');
+  if(d.model && !ms.includes(d.model)) fm.innerHTML+=`<option value="${enc(d.model)}">${enc(d.model)}</option>`;
+  if(d.model) fm.value=d.model;
+  const fl=$('#ij-file'); const fs=d.files||[];
+  fl.innerHTML='<option value="">— chọn file —</option>'+fs.map(f=>`<option value="${enc(f.path)}">${enc(f.path)} (${nInt(f.size)}b)</option>`).join('');
+  if(d.file) fl.value=d.file;
+  $('#ij-path').value=d.file||'';
+  $('#ij-chip').innerHTML=d.enabled?'<span class="chip on">on</span>':'<span class="chip">off</span>';
+  $('#ij-model-cur').textContent=d.model||'—';
+  $('#ij-file-cur').textContent=d.file||'—';
+  $('#ij-size').textContent=d.size?(nInt(d.size)+' ký tự'):'—';
+  $('#ij-preview').textContent=d.preview||'—';
+}
+function _ijPick(){
+  const v=$('#ij-file').value||$('#ij-path').value.trim();
+  $('#ij-path').value=v; fetchInjectPreview(v);
+}
+async function fetchInjectPreview(path){
+  if(!path){ $('#ij-preview').textContent='—'; return; }
+  try{ const r=await api('/api/inject/preview?file='+encodeURIComponent(path));
+    $('#ij-preview').textContent=r.preview||'—';
+    $('#ij-size').textContent=r.size?(nInt(r.size)+' ký tự'):'—';
+  }catch(e){}
+}
+$('#ij-file').onchange=_ijPick;
+$('#ij-path').onchange=_ijPick;
+$('#ij-reload').onclick=()=>loadInject();
+$('#ij-save').onclick=async()=>{ const d=busy($('#ij-save'),'saving'); if(!d)return;
+  try{ const r=await api('/api/inject',{enabled:$('#ij-on').checked,model:$('#ij-model').value,
+        file:($('#ij-file').value||$('#ij-path').value.trim()),mode:$('#ij-mode').value});
+    $('#ij-msg').textContent=r.ok?'đã lưu · gateway nạp sau ~2s':('lỗi: '+(r.msg||''));
+    toast(r.ok?'✓ inject saved':'lỗi: '+(r.msg||''),!r.ok); loadInject(); }
+  catch(e){ $('#ij-msg').textContent='error: '+e.message; } finally{ d(); } };
+loadInject();
 
 // ---- IPv6 rotate ----
 async function loadV6(){

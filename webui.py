@@ -190,7 +190,7 @@ class Runner:
                     f.flush()
                 except Exception:
                     pass
-            creation = 0x00000200 if os.name == "nt" else 0
+            creation = (0x00000200 | 0x08000000) if os.name == "nt" else 0
             try:
                 self.proc = subprocess.Popen(
                     [sys.executable, "-u", "main.py"],
@@ -451,6 +451,8 @@ VPN_SCRIPT = os.path.join(HERE, "nine_vpn.py" if os.path.exists(
     os.path.join(HERE, "nine_vpn.py")) else "rotator.py")
 QUOTA_JSON = os.path.join(HERE, ".pool_quota.json")
 VPN_TRIG = os.path.join(HERE, ".vpn_rotate_req")
+VPN_ARMED = os.path.join(HERE, ".vpn_armed")
+VPN_PID = os.path.join(HERE, ".vpn_pid")
 VPN_STATE = os.path.join(HERE, ".vpn_state.json")
 VPN_STOP = os.path.join(HERE, ".vpn_stop")
 
@@ -551,7 +553,7 @@ class Gate:
                     self.proc = subprocess.Popen(
                         [sys.executable, "-u", "gate_boot.py"], cwd=HERE, env=env,
                         stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                        creationflags=0x00000200 if os.name == "nt" else 0)
+                        creationflags=(0x00000200 | 0x08000000) if os.name == "nt" else 0)
                     for _ in range(24):
                         time.sleep(0.5)
                         if self.stats():
@@ -564,7 +566,7 @@ class Gate:
                 self.proc = subprocess.Popen(
                     [sys.executable, "-u", os.path.basename(GATE_SCRIPT)], cwd=HERE, env=env,
                     stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                    creationflags=0x00000200 if os.name == "nt" else 0)
+                    creationflags=(0x00000200 | 0x08000000) if os.name == "nt" else 0)
                 self.own = True
             except Exception as e:
                 return False, f"could not start: {e}"
@@ -627,8 +629,50 @@ class Gate:
             return True, "IP rotation requested"
         return False, "could not write rotate request"
 
+    def _armed(self) -> bool:
+        try:
+            return time.time() - os.path.getmtime(VPN_ARMED) < 20
+        except OSError:
+            return False
+
     def rot_alive(self) -> bool:
-        return self.rot is not None and self.rot.poll() is None
+        if self.rot is not None and self.rot.poll() is None:
+            return True
+        if self._armed():
+            return True
+        return self._pid_alive(self._rot_pid())
+
+    def _rot_pid(self):
+        try:
+            with open(VPN_PID, encoding="utf-8") as f:
+                return int(f.read().strip() or 0)
+        except Exception:
+            return 0
+
+    def _pid_alive(self, pid) -> bool:
+        if not pid:
+            return False
+        try:
+            import ctypes
+            h = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+            if not h:
+                return False
+            ctypes.windll.kernel32.CloseHandle(h)
+            return True
+        except Exception:
+            return False
+
+    def rot_kill(self) -> bool:
+        pid = self._rot_pid()
+        if not pid:
+            return False
+        try:
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                           capture_output=True, timeout=20,
+                           creationflags=(0x08000000 if os.name == "nt" else 0))
+        except Exception:
+            pass
+        return True
 
     def rot_start(self) -> tuple[bool, str]:
         with self.lock:
@@ -647,26 +691,27 @@ class Gate:
                     [sys.executable, "-u", os.path.basename(VPN_SCRIPT)],
                     cwd=HERE, env=env,
                     stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                    creationflags=0x00000200 if os.name == "nt" else 0)
+                    creationflags=(0x00000200 | 0x08000000) if os.name == "nt" else 0)
             except Exception as e:
                 return False, f"could not start: {e}"
             return True, "IP rotator started"
 
     def rot_stop(self) -> tuple[bool, str]:
-        with self.lock:
-            p = self.rot
-            if p is None or p.poll() is not None:
-                self.rot = None
-                return True, "rotator not running"
-            touch_file(VPN_STOP)
-        for _ in range(20):
-            if p.poll() is not None:
+        touch_file(VPN_STOP)
+        for _ in range(30):
+            if not self._armed():
                 break
             time.sleep(0.5)
-        if p.poll() is None:
+        if self._armed():
+            self.rot_kill()
+            for _ in range(10):
+                if not self._armed():
+                    break
+                time.sleep(0.5)
+        for _p in (VPN_ARMED, VPN_PID):
             try:
-                p.terminate()
-            except Exception:
+                os.remove(_p)
+            except OSError:
                 pass
         with self.lock:
             self.rot = None
@@ -751,6 +796,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(self._keys())
             if p == "/api/v6":
                 return self._json(_v6_conf())
+            if p == "/api/inject":
+                return self._json(_inject_conf())
+            if p == "/api/inject/preview":
+                f = (q.get("file") or [""])[0]
+                txt = _inject_read(f) if f else ""
+                return self._json({"ok": bool(txt.strip()), "file": f,
+                                   "size": len(txt),
+                                   "preview": txt[:1500] or ""})
             if p == "/api/providers":
                 return self._json(self._providers())
             if p == "/api/usage":
@@ -785,6 +838,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if p == "/api/v6/up":
                 return self._json(_v6_up())
+            if p == "/api/inject":
+                return self._json(_inject_save(bool(b.get("enabled")),
+                                               b.get("model"), b.get("file"),
+                                               b.get("mode")))
             if p == "/api/gate/start":
                 rpm = b.get("rpm")
                 if rpm is not None:
@@ -988,7 +1045,7 @@ class Handler(BaseHTTPRequestHandler):
                 GATE.quota_proc = subprocess.Popen(
                     [sys.executable, "-u", "nine_pool.py"], cwd=HERE, env=env,
                     stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                    creationflags=0x00000200 if os.name == "nt" else 0)
+                    creationflags=(0x00000200 | 0x08000000) if os.name == "nt" else 0)
             except Exception as e:
                 return {"ok": False, "msg": f"{type(e).__name__}: {e}"}
         return {"ok": True, "msg": "scanning full pool quota (background, see logs/quota_web.log)"}
@@ -1160,6 +1217,7 @@ def prewarm_browser() -> None:
     try:
         subprocess.run([sys.executable, "-u", "-c", code], cwd=HERE,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       creationflags=(0x08000000 if os.name == "nt" else 0),
                        timeout=240)
     except Exception:
         pass
@@ -1190,7 +1248,7 @@ def ensure_guard() -> str:
     env.setdefault("GATE_PORT", str(GATE_PORT))
     try:
         subprocess.Popen([sys.executable, "-u", "guard.py"], cwd=HERE, env=env,
-                         creationflags=0x00000008 if os.name == "nt" else 0,
+                         creationflags=(0x00000008 | 0x08000000) if os.name == "nt" else 0,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          stdin=subprocess.DEVNULL)
         return "started"

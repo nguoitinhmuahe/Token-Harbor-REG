@@ -34,3 +34,10 @@ router.json
 .gate_pruned.json
 .gate_sessions.json
 .v6_addrs
+
+.gate_inject.json
+inject/
+soak_test/
+.auto_armed
+.canary_armed
+.vpn_switch*

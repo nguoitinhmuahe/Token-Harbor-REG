@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import sys
 import time
 
@@ -22,6 +23,7 @@ SWITCH = os.path.join(HERE, ".vpn_switching")
 STOP = os.path.join(HERE, ".vpn_stop")
 STATE = os.path.join(HERE, ".vpn_state.json")
 ARMED = os.path.join(HERE, ".vpn_armed")
+LOCK_PORT = int(os.environ.get("VPN_LOCK_PORT") or 20197)
 
 
 def log(*parts) -> None:
@@ -115,6 +117,17 @@ def do_switch(hosts: list[str], idx: int) -> tuple[bool, int]:
 
 
 def main() -> int:
+    lock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            lock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            lock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        lock.bind(("127.0.0.1", LOCK_PORT))
+        lock.listen(1)
+    except OSError:
+        print(f"[vpn] another rotator is running (lock :{LOCK_PORT}) -> exit")
+        return 0
     hosts = vpn.pool()
     if not hosts:
         log("[x] could not get the region list")
@@ -140,11 +153,17 @@ def main() -> int:
         pass
 
     touch(ARMED)
+    try:
+        with open(os.path.join(HERE, ".vpn_pid"), "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
+    except Exception:
+        pass
     untouch(SWITCH)
 
     try:
         while True:
             time.sleep(2)
+            touch(ARMED)
             now = time.time()
             if os.path.exists(STOP):
                 log("[i] stop requested (.vpn_stop) -> exit")
@@ -184,6 +203,7 @@ def main() -> int:
         untouch(SWITCH)
         untouch(TRIG)
         untouch(ARMED)
+        untouch(os.path.join(HERE, ".vpn_pid"))
         if info is not None:
             vpn.restore(info)
         log(f"[i] finished | region={vpn.region()} ip={vpn.current_ip()} "
